@@ -39,6 +39,16 @@ jobs:
       - name: Build web bundle (dist/)
         run: npm run build
 
+      - name: Convert capacitor.config.ts to JSON
+        run: |
+          if [ -f "capacitor.config.ts" ]; then
+            cat capacitor.config.ts
+            npx --yes esbuild capacitor.config.ts --platform=node --format=cjs --outfile=capacitor.config.cjs
+            node -e "const fs = require('fs'); const mod = require('./capacitor.config.cjs'); const cfg = mod.default || mod; fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2));"
+            rm -f capacitor.config.cjs capacitor.config.ts
+            cat capacitor.config.json
+          fi
+
       - name: Ensure Capacitor Android platform exists
         run: |
           if [ ! -d "android" ]; then
