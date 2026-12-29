@@ -1,0 +1,6 @@
+{
+  "name": "القضارف: ساعة الصفر",
+  "description": "لعبة تكتيكية ثلاثية الأبعاد بعالم مفتوح مساحته 120 كم² مع معسكرين كاملين، مدينة سودانية قابلة للدخول، تدمير تدريجي، طائرات مقاتلة، وخريطة تفاعلية كاملة بالعربية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
