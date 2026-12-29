@@ -21,7 +21,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          
+
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -29,10 +29,12 @@ jobs:
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          set +o pipefail
+          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses
 
       - name: Install dependencies
-        run:  npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps
 
       - name: Build web bundle (dist/)
         run: npm run build
