@@ -221,12 +221,22 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
     return (
       <div
         dir="rtl"
-        className="fixed inset-x-0 bottom-24 z-40 flex justify-center px-4"
+        data-testid="drone-choice-dialog"
+        className="fixed inset-x-0 bottom-16 z-50 flex justify-center px-4 sm:bottom-24"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         role="dialog"
         aria-label="خيارات المسيرة التكتيكية"
       >
-        <div className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-400/60 bg-[#141a15]/95 p-4 text-[#f5efe6] shadow-2xl sm:flex-row sm:items-center">
+        <div className="relative flex flex-col gap-3 rounded-2xl border-2 border-emerald-400/60 bg-[#141a15]/95 p-4 text-[#f5efe6] shadow-2xl sm:flex-row sm:items-center">
+          <button
+            type="button"
+            data-testid="drone-choice-close-btn"
+            aria-label="إغلاق"
+            onClick={onClose}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rose-400/75 bg-rose-700/90 text-white shadow active:scale-95 sm:order-last"
+          >
+            <X className="h-4 w-4" />
+          </button>
           <div className="flex items-center gap-2 text-sm font-black text-emerald-300">
             <Video className="h-4 w-4" />
             <span>المسيرة التكتيكية</span>
@@ -253,9 +263,9 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-stone-500 bg-stone-800 px-4 py-2.5 text-sm font-bold text-stone-100 active:scale-95"
+              className="rounded-xl border border-rose-400/70 bg-rose-800/90 px-4 py-2.5 text-sm font-black text-white active:scale-95"
             >
-              إلغاء
+              إغلاق
             </button>
           </div>
         </div>
@@ -350,8 +360,8 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
           className="pointer-events-auto fixed bottom-36 left-0 right-0 top-16 touch-none"
         />
 
-        {/* Top Tactical Telemetry Strip: Compass, Altitude, Airspeed, Signal, Mode, Missiles */}
-        <div className={`pointer-events-auto relative z-10 mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-stone-950/78 px-3 py-1.5 text-[11px] font-bold sm:text-xs ${hudColor}`}>
+        {/* Top Tactical Telemetry Strip: Compass, Altitude, Airspeed, Signal, Mode, Missiles + Prominent Exit X */}
+        <div className={`pointer-events-auto relative z-10 mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-stone-950/82 px-3 py-1.5 text-[11px] font-bold sm:text-xs ${hudColor}`}>
           <div className="flex items-center gap-2">
             <Video className="h-3.5 w-3.5" />
             <span>طيران مباشر — {droneThermal ? 'حراري' : 'عادي'}</span>
@@ -364,14 +374,24 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             <span className="rounded bg-white/10 px-2 py-0.5 font-black text-white">{cardinalAr}</span>
             <span>غرب</span>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 tabular-nums">
             <span>الارتفاع: {Math.round(droneAltM)} م</span>
             <span>{Math.round(droneSpeedKmh)} كم/س</span>
             <span>الصواريخ: {droneMissilesLeft}</span>
             <span className="flex items-center gap-1">
               <Signal className="h-3.5 w-3.5" />
-              الإشارة: {droneSignalPct}%
+              {droneSignalPct}%
             </span>
+            <button
+              type="button"
+              data-testid="drone-fpv-exit-top-btn"
+              aria-label="خروج من المسيرة"
+              onClick={onClose}
+              className="flex items-center gap-1 rounded-md border border-rose-400/80 bg-rose-700/95 px-2.5 py-1 text-[11px] font-black text-white shadow active:scale-95"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>خروج</span>
+            </button>
           </div>
         </div>
 
@@ -534,31 +554,39 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
   };
 
   return (
-    <div dir="rtl" className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-3">
-      <div className="flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border-[6px] border-[#393b32] bg-[#1e231c] shadow-2xl">
-        {/* Hardware bezel header */}
-        <div className="flex items-center justify-between border-b border-emerald-500/30 bg-[#272b23] px-4 py-2.5 text-amber-100">
-          <div className="flex items-center gap-2">
-            <Radio className="h-4 w-4 text-emerald-400" />
-            <span className="text-sm font-extrabold sm:text-base">{meta.title}</span>
+    <div
+      dir="rtl"
+      data-testid="strike-tablet-overlay"
+      className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center bg-black/65 p-2 sm:p-3"
+      role="dialog"
+      aria-label={meta.title}
+    >
+      <div className="flex h-full max-h-[96dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border-4 border-[#393b32] bg-[#1e231c] shadow-2xl">
+        {/* Hardware bezel header (shrink-0 — ALWAYS visible on mobile landscape!) */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-500/30 bg-[#272b23] px-3 py-2 text-amber-100 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="truncate text-sm font-extrabold sm:text-base">{meta.title}</span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="rounded bg-stone-900/90 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded bg-stone-900/90 px-2 py-0.5 text-xs font-bold text-emerald-300">
               الذخيرة: {ammo}
             </span>
             <button
               type="button"
+              data-testid="tablet-close-btn"
+              aria-label="إغلاق الخريطة"
               onClick={onClose}
-              className="flex items-center gap-1 rounded-md border border-stone-500 bg-stone-800 px-2.5 py-1 text-xs font-bold text-stone-100 hover:bg-stone-700"
+              className="flex items-center gap-1 rounded-lg border border-rose-400/80 bg-rose-700/95 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-rose-600 active:scale-95"
             >
-              <X className="h-3.5 w-3.5" />
-              <span>إغلاق التابلت</span>
+              <X className="h-4 w-4" />
+              <span>إغلاق</span>
             </button>
           </div>
         </div>
 
-        {/* Interactive shared tactical canvas map */}
-        <div className="relative bg-[#141a15]">
+        {/* Interactive shared tactical canvas map (flex-1 min-h-0 guarantees header & footer NEVER clip!) */}
+        <div className="relative min-h-0 flex-1 overflow-hidden bg-[#141a15]">
           <canvas
             ref={canvasRef}
             width={780}
@@ -568,13 +596,13 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
-            className="h-[260px] w-full cursor-crosshair touch-none sm:h-[360px]"
+            className="block h-full w-full cursor-crosshair touch-none"
           />
-          <div className="absolute left-3 top-3 flex flex-col gap-1.5">
+          <div className="absolute left-2.5 top-2.5 flex flex-col gap-1.5">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(6, z * 1.45))}
-              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-2 text-emerald-200 active:scale-95"
+              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-1.5 text-emerald-200 active:scale-95 sm:p-2"
               aria-label="تكبير"
             >
               <ZoomIn className="h-4 w-4" />
@@ -582,20 +610,20 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.85, z / 1.45))}
-              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-2 text-emerald-200 active:scale-95"
+              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-1.5 text-emerald-200 active:scale-95 sm:p-2"
               aria-label="تصغير"
             >
               <ZoomOut className="h-4 w-4" />
             </button>
           </div>
-          <div className="pointer-events-none absolute right-3 top-3 rounded-md border border-amber-400/35 bg-stone-950/85 px-2.5 py-1 text-[11px] font-semibold text-amber-100">
+          <div className="pointer-events-none absolute right-2.5 top-2.5 rounded-md border border-amber-400/35 bg-stone-950/85 px-2.5 py-1 text-[10px] font-semibold text-amber-100 sm:text-[11px]">
             انقر على الخريطة لتثبيت الهدف • اسحب للتحريك
           </div>
         </div>
 
-        {/* Telemetry & Fire controls footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-emerald-500/30 bg-[#23281f] px-4 py-3 text-xs text-stone-200">
-          <div className="flex flex-wrap items-center gap-3 font-bold">
+        {/* Telemetry & Fire controls footer (shrink-0 — ALWAYS visible!) */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 bg-[#23281f] px-3 py-2 text-xs text-stone-200 sm:px-4 sm:py-2.5">
+          <div className="flex flex-wrap items-center gap-2 font-bold sm:gap-3">
             <span className="flex items-center gap-1 text-red-300">
               <Target className="h-4 w-4" />
               المدى: {formatRangeAr(distM)}
@@ -607,7 +635,7 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
               <button
                 type="button"
                 onClick={onToggleDroneCamera}
-                className="flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-800 px-3.5 py-2 text-xs font-extrabold text-white active:scale-95"
+                className="flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-800 px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 sm:px-3.5 sm:py-2"
               >
                 <Video className="h-4 w-4" />
                 <span>طيران مباشر</span>
@@ -615,9 +643,10 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             )}
             <button
               type="button"
+              data-testid="tablet-fire-btn"
               disabled={ammo <= 0 && system !== 'drone'}
               onClick={() => onExecuteStrike(pin.x, pin.z)}
-              className="flex items-center gap-1.5 rounded-lg border border-red-400/70 bg-red-700 px-4 py-2 text-xs font-extrabold text-white disabled:opacity-45 active:scale-95"
+              className="flex items-center gap-1.5 rounded-lg border border-red-400/70 bg-red-700 px-4 py-1.5 text-xs font-extrabold text-white disabled:opacity-45 active:scale-95 sm:py-2"
             >
               <Rocket className="h-4 w-4" />
               <span>{meta.btnLabel}</span>

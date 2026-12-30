@@ -186,9 +186,9 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         </div>
       </div>
 
-      {/* TOP-LEFT (cleanly below circular radar minimap + health/armor bars + km/h pill — zero overlap!) */}
+      {/* TOP-LEFT (cleanly below circular radar minimap + health/armor bars + km/h pill — zero overlap with steering wheel!) */}
       <div
-        className="pointer-events-auto fixed left-4 top-[192px] flex items-center gap-2.5 sm:left-5 sm:top-[224px]"
+        className="pointer-events-auto fixed left-3 top-[218px] flex items-center gap-2 lg:left-4 lg:top-[218px]"
         style={getControlStyle(customLayout, 'turnArrows')}
       >
         <button
@@ -198,9 +198,9 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           onPointerUp={() => onSteer(0)}
           onPointerLeave={() => onSteer(0)}
           onPointerCancel={() => onSteer(0)}
-          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11`}
+          className={`${CIRCLE_BTN} h-9 w-9 sm:h-10 sm:w-10`}
         >
-          <ArrowLeft className="h-5 w-5" />
+          <ArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
         </button>
         <button
           type="button"
@@ -209,33 +209,14 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           onPointerUp={() => onSteer(0)}
           onPointerLeave={() => onSteer(0)}
           onPointerCancel={() => onSteer(0)}
-          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11`}
+          className={`${CIRCLE_BTN} h-9 w-9 sm:h-10 sm:w-10`}
         >
-          <ArrowRight className="h-5 w-5" />
+          <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
         </button>
       </div>
 
-      {/* TOP-RIGHT: Compact Transparent Pause (||) and Camera Icons (switch Chase <-> 3D Cockpit!) */}
-      <div className="pointer-events-auto fixed right-3 top-3 flex flex-col items-end gap-2.5 sm:right-5 sm:top-4">
-        <button
-          type="button"
-          aria-label="إيقاف مؤقت"
-          onClick={onPause}
-          className={`${CIRCLE_BTN} h-11 w-11 sm:h-12 sm:w-12`}
-        >
-          <Pause className="h-5 w-5" />
-        </button>
-        <button
-          type="button"
-          data-testid="toggle-cockpit-btn"
-          aria-label="تبديل الكاميرا"
-          onClick={onToggleCamera}
-          className={`${CIRCLE_BTN} h-11 w-11 sm:h-12 sm:w-12 ${
-            !thirdPerson ? 'border-amber-300 bg-amber-900/55 text-amber-200' : ''
-          }`}
-        >
-          <Camera className="h-5 w-5" />
-        </button>
+      {/* TOP-RIGHT: Compact Row of Pause (||), Camera, Radio, and Dedicated Exit ("نزول") — zero overlap on 844x390! */}
+      <div className="pointer-events-auto fixed right-3 top-2.5 flex items-center gap-2 sm:right-5 sm:top-3.5">
         <button
           type="button"
           aria-label="الراديو"
@@ -246,22 +227,42 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         >
           <Radio className="h-4 w-4" />
         </button>
+        <button
+          type="button"
+          data-testid="toggle-cockpit-btn"
+          aria-label="تبديل الكاميرا"
+          onClick={onToggleCamera}
+          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11 ${
+            !thirdPerson ? 'border-amber-300 bg-amber-900/55 text-amber-200' : ''
+          }`}
+        >
+          <Camera className="h-4 w-4 sm:h-5 sm:w-5" />
+        </button>
+        <button
+          type="button"
+          aria-label="إيقاف مؤقت"
+          onClick={onPause}
+          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11`}
+        >
+          <Pause className="h-4 w-4 sm:h-5 sm:w-5" />
+        </button>
       </div>
 
-      {/* MID-RIGHT: Large Dedicated Door Interaction Button ("ركوب / نزول") */}
+      {/* MID-RIGHT: Dedicated Door Interaction Button ("ركوب / نزول") cleanly positioned below top icon bar */}
       <div
-        className="pointer-events-auto fixed right-3 top-[38%] flex flex-col items-center gap-1 sm:right-5"
+        className="pointer-events-auto fixed right-3 top-[64px] flex flex-col items-center gap-0.5 sm:right-5 sm:top-[76px]"
         style={getControlStyle(customLayout, 'exitBtn')}
       >
         <button
           type="button"
+          data-testid="vehicle-exit-btn"
           aria-label="نزول من المركبة"
           onClick={onExit}
-          className={`${CIRCLE_BTN} h-13 w-13 border-white/75 bg-slate-950/55 sm:h-14 sm:w-14`}
+          className={`${CIRCLE_BTN} h-11 w-11 border-rose-300/80 bg-rose-950/75 text-white sm:h-12 sm:w-12`}
         >
-          <DoorOpen className="h-6 w-6" />
+          <DoorOpen className="h-5 w-5 sm:h-6 sm:w-6" />
         </button>
-        <span className="hud-stroke text-[11px] font-black text-white">ركوب / نزول</span>
+        <span className="hud-stroke text-[10px] font-black text-white">نزول</span>
       </div>
 
       {/* BOTTOM-LEFT: Translucent Touch Steering Wheel Overlay + Headlights & Horn on Inner Lower Arc */}
@@ -273,7 +274,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           onPointerUp={handleWheelUp}
           onPointerCancel={handleWheelUp}
           style={{ ...getControlStyle(customLayout, 'steerWheel'), touchAction: 'none' }}
-          className={`flex h-28 w-28 cursor-grab items-center justify-center rounded-full border-2 bg-slate-950/25 shadow-[0_0_16px_rgba(255,255,255,0.22)] active:cursor-grabbing sm:h-36 sm:w-36 ${
+          className={`flex h-28 w-28 cursor-grab items-center justify-center rounded-full border-2 bg-slate-950/25 shadow-[0_0_16px_rgba(255,255,255,0.22)] active:cursor-grabbing lg:h-36 lg:w-36 ${
             draggingSteer ? 'border-amber-300' : 'border-white/55'
           }`}
         >
@@ -367,12 +368,11 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Slim Vertical Automatic Shifter (P - R - N - D) above Wide Textured Brake ("فرامل") & Tall Accelerator ("وقود") Pedals */}
-      <div className="pointer-events-auto fixed bottom-3 right-3 flex flex-col items-end gap-2.5 sm:bottom-5 sm:right-5">
-        {/* Slim vertical P - R - N - D shifter directly above gas pedal */}
+      {/* BOTTOM-RIGHT: Compact Horizontal Automatic Shifter (P - R - N - D) cleanly above Brake & Gas Pedals */}
+      <div className="pointer-events-auto fixed bottom-3 right-3 flex flex-col items-end gap-2 sm:bottom-4 sm:right-5">
         <div
           style={getControlStyle(customLayout, 'gearShifter')}
-          className="flex flex-col items-center gap-0.5 rounded-xl border border-white/45 bg-slate-950/60 px-1.5 py-1.5 shadow-xl"
+          className="flex flex-row items-center gap-1 rounded-xl border border-white/45 bg-slate-950/72 px-1.5 py-1 shadow-xl"
         >
           {(['P', 'R', 'N', 'D'] as const).map((slot) => (
             <button
@@ -380,10 +380,10 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
               type="button"
               aria-label={`ناقل الحركة ${slot}`}
               onClick={() => selectGearSlot(slot)}
-              className={`h-6 w-8 rounded text-[11px] font-black transition ${
+              className={`h-7 w-8 rounded text-[11px] font-black transition ${
                 gearLabel === slot
                   ? 'bg-amber-400 text-slate-950 shadow'
-                  : 'text-white/80 hover:bg-white/15'
+                  : 'text-white/85 hover:bg-white/15'
               }`}
             >
               {slot}

@@ -442,6 +442,7 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
   // =========================================================
   const mirrorRTSize = { w: 256, h: 160 };
   const rtOpts: THREE.RenderTargetOptions = {
+    type: THREE.UnsignedByteType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     generateMipmaps: false,
@@ -585,8 +586,14 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
       const prevTarget = renderer.getRenderTarget();
       const prevShadow = renderer.shadowMap.autoUpdate;
       const prevAutoClear = renderer.autoClear;
+      const prevViewport = new THREE.Vector4();
+      const prevScissor = new THREE.Vector4();
+      const prevScissorTest = renderer.getScissorTest();
+      renderer.getViewport(prevViewport);
+      renderer.getScissor(prevScissor);
       renderer.shadowMap.autoUpdate = false;
       renderer.autoClear = true;
+      renderer.setScissorTest(false);
 
       // On mobile alternate mirrors per frame for ultra-smooth FPS; on desktop/first frames update all 3 cleanly
       const warmAll = mirrorTick <= 3;
@@ -639,8 +646,13 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
           renderer.setRenderTarget(rightMirrorRT);
           renderer.render(scene, mirrorCamR);
         }
+      } catch {
+        // Ignore transient mobile GPU mirror FBO errors so main windshield never blacks out
       } finally {
         renderer.setRenderTarget(prevTarget);
+        renderer.setViewport(prevViewport.x, prevViewport.y, prevViewport.z, prevViewport.w);
+        renderer.setScissor(prevScissor.x, prevScissor.y, prevScissor.z, prevScissor.w);
+        renderer.setScissorTest(prevScissorTest);
         renderer.shadowMap.autoUpdate = prevShadow;
         renderer.autoClear = prevAutoClear;
         for (let i = 0; i < savedHidden.length; i++) {

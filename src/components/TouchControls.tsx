@@ -97,6 +97,14 @@ export function TouchControls(props: TouchControlsProps) {
   const stickMaxR = useRef<number>(36);
   const lookPointerId = useRef<number | null>(null);
   const lookLast = useRef<{ x: number; y: number } | null>(null);
+  // Prevent mobile tap drop / double-fire between pointerDown & click (must stay above early return!)
+  const lastTapRef = useRef<Record<string, number>>({});
+  const guardedTap = (key: string, fn: () => void) => {
+    const now = performance.now();
+    if (now - (lastTapRef.current[key] ?? 0) < 280) return;
+    lastTapRef.current[key] = now;
+    fn();
+  };
 
   if (!props.visible) return null;
 
@@ -158,21 +166,12 @@ export function TouchControls(props: TouchControlsProps) {
     lookLast.current = null;
   };
 
-  // Prevent mobile tap drop / double-fire between pointerDown & click
-  const lastTapRef = useRef<Record<string, number>>({});
-  const guardedTap = (key: string, fn: () => void) => {
-    const now = performance.now();
-    if (now - (lastTapRef.current[key] ?? 0) < 280) return;
-    lastTapRef.current[key] = now;
-    fn();
-  };
-
   const inJet = props.traversal === 'jet';
   const activeWeapon = props.weaponId ? WEAPONS[props.weaponId] : WEAPONS.rifle;
 
   return (
-    <div dir="ltr" data-testid="touch-controls" className="pointer-events-none fixed inset-0 z-20 select-none">
-      {/* Full playfield background drag-look surface (z-0, sits strictly behind all buttons) */}
+    <div dir="ltr" data-testid="touch-controls" className="pointer-events-none fixed inset-0 z-10 select-none">
+      {/* Full playfield background drag-look surface (z-0, sits strictly behind all HUD & buttons) */}
       <div
         aria-label="منطقة النظر"
         className="pointer-events-auto absolute inset-0 z-0 touch-none"

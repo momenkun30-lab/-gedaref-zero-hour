@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause, BatteryCharging, Settings, Smartphone } from 'lucide-react';
+import { Volume2, VolumeX, Pause, BatteryCharging, Settings, Smartphone, Rocket, Crosshair, Video } from 'lucide-react';
 import { AlQadarifEngine, HudSnapshot } from './game/engine';
 import { lockLandscapeFullscreen } from './game/orientation';
 import {
@@ -96,6 +96,7 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   nearVehicle: false,
   nearJet: false,
   nearDrone: false,
+  nearSupportStationKind: null,
   radioPlaying: false,
   prone: false,
   loadProgress: 10,
@@ -154,6 +155,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'KeyM' && document.body.dataset.state === 'playing') {
         setMapOpen((prev) => !prev);
+      } else if (e.code === 'Escape') {
+        setMapOpen(false);
       }
     };
     const onResize = () => setIsTouchViewport(detectTouchOrMobile());
@@ -447,20 +450,65 @@ export default function App() {
               </div>
             )}
 
-            {/* Contextual Arabic Interaction Prompt (hidden inside vehicle since exit button sits in VehicleHud) */}
-            {snap.promptAr && snap.traversal !== 'vehicle' && (
-              <div
-                className={`fixed left-1/2 -translate-x-1/2 rounded-lg border border-[#f5d287]/65 bg-[#14100c]/88 px-4 py-1.5 text-sm font-black text-[#fff5e2] ${
-                  showTouchControls ? 'bottom-40' : 'bottom-24'
+            {/* Prominent Clickable Support Station Button ("استخدام قاذفة الصواريخ" / المدفعية / المسيرة) */}
+            {snap.traversal === 'foot' && !snap.tabletOpen && snap.nearSupportStationKind && (
+              <button
+                type="button"
+                data-testid={
+                  snap.nearSupportStationKind === 'mlrs'
+                    ? 'use-mlrs-btn'
+                    : snap.nearSupportStationKind === 'howitzer'
+                      ? 'use-howitzer-btn'
+                      : 'use-drone-btn'
+                }
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  engineRef.current?.openNearestSupportStation();
+                }}
+                className={`pointer-events-auto fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border-2 border-amber-300 bg-red-700/95 px-5 py-2.5 text-sm font-black text-white shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-transform active:scale-95 ${
+                  showTouchControls ? 'bottom-32 sm:bottom-36' : 'bottom-20'
+                }`}
+              >
+                {snap.nearSupportStationKind === 'mlrs' ? (
+                  <Rocket className="h-5 w-5 text-amber-200" />
+                ) : snap.nearSupportStationKind === 'howitzer' ? (
+                  <Crosshair className="h-5 w-5 text-amber-200" />
+                ) : (
+                  <Video className="h-5 w-5 text-emerald-200" />
+                )}
+                <span>
+                  {snap.nearSupportStationKind === 'mlrs'
+                    ? 'استخدام قاذفة الصواريخ'
+                    : snap.nearSupportStationKind === 'howitzer'
+                      ? 'استخدام المدفعية'
+                      : 'تشغيل المسيرة'}
+                </span>
+              </button>
+            )}
+
+            {/* Clickable Contextual Arabic Interaction Prompt (for doors, elevators, ammo crates, squad & vehicles) */}
+            {snap.promptAr && snap.traversal !== 'vehicle' && !snap.nearSupportStationKind && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  engineRef.current?.triggerInteract();
+                }}
+                className={`pointer-events-auto fixed left-1/2 z-30 -translate-x-1/2 rounded-lg border border-[#f5d287]/75 bg-[#14100c]/92 px-4 py-2 text-sm font-black text-[#fff5e2] shadow-xl active:scale-95 ${
+                  showTouchControls ? 'bottom-32 sm:bottom-36' : 'bottom-20'
                 }`}
               >
                 {snap.promptAr}
-              </div>
+              </button>
             )}
 
             {/* Notification Toast */}
             {snap.notificationAr && (
-              <div className="fixed left-1/2 top-[192px] -translate-x-1/2 rounded-lg bg-[#22c5a6] px-4 py-1 text-xs font-black text-[#081916] sm:top-20">
+              <div className="fixed left-1/2 top-[44px] -translate-x-1/2 rounded-lg bg-[#22c5a6] px-4 py-1 text-xs font-black text-[#081916] shadow-lg sm:top-[48px]">
                 {snap.notificationAr}
               </div>
             )}

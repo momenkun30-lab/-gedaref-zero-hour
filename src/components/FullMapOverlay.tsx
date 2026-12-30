@@ -170,25 +170,31 @@ export function FullMapOverlay({
   return (
     <div
       dir="rtl"
-      className="fixed inset-0 z-50 flex flex-col bg-[#120f0c]/95 text-[#f5efe6] sm:flex-row"
+      data-testid="full-map-overlay"
+      className="fixed inset-0 z-50 flex h-[100dvh] w-screen flex-row overflow-hidden bg-[#120f0c]/96 text-[#f5efe6]"
       role="dialog"
       aria-label="الخريطة التفاعلية"
     >
       {/* Right-hand Arabic quick-jump sidebar */}
-      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-[#d9b272]/30 bg-[#18140f] p-4 sm:h-full sm:w-72 sm:border-b-0 sm:border-l">
-        <div className="space-y-4 overflow-y-auto pl-1">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-black text-[#f5d287]">الخريطة · {ARABIC_LABELS.map.totalArea}</h2>
+      <aside className="flex h-full w-52 shrink-0 flex-col justify-between overflow-hidden border-l border-[#d9b272]/30 bg-[#18140f] p-2.5 sm:w-64 sm:p-3.5 lg:w-72">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pl-1 sm:space-y-3.5">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#18140f] pb-1">
+            <h2 className="truncate text-sm font-black text-[#f5d287] sm:text-base lg:text-lg">
+              الخريطة · {ARABIC_LABELS.map.totalArea}
+            </h2>
             <button
               type="button"
+              data-testid="full-map-close-btn"
               onClick={onClose}
-              className="tactical-button rounded-lg px-3 py-1.5 text-xs font-bold text-[#f5efe6]"
+              aria-label="إغلاق الخريطة"
+              className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-400/70 bg-rose-700/90 px-2.5 py-1 text-xs font-black text-white shadow active:scale-95"
             >
-              {ARABIC_LABELS.map.closeMap}
+              <span>✕</span>
+              <span>{ARABIC_LABELS.map.closeMap}</span>
             </button>
           </div>
 
-          <p className="text-xs font-semibold text-[#d8cbb6]/85">{ARABIC_LABELS.map.hint}</p>
+          <p className="text-[11px] font-semibold text-[#d8cbb6]/85 sm:text-xs">{ARABIC_LABELS.map.hint}</p>
 
           {/* Friendly Camp Quick Jump */}
           <div>
@@ -334,7 +340,7 @@ export function FullMapOverlay({
         <div className="relative flex-1 overflow-hidden">
           <canvas
             ref={canvasRef}
-            className="block h-full w-full cursor-crosshair"
+            className="block h-full w-full cursor-crosshair touch-none"
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}

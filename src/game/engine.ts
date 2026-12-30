@@ -178,6 +178,7 @@ export interface HudSnapshot {
   nearVehicle: boolean;
   nearJet: boolean;
   nearDrone: boolean;
+  nearSupportStationKind: TabletSystemKind | null;
   radioPlaying: boolean;
   prone: boolean;
   loadProgress: number;
@@ -678,6 +679,7 @@ export class AlQadarifEngine {
 
     this.buildPlayerAndWeapons();
     this.cockpit = buildArmoredCockpitSystem(this.texPack);
+    this.cockpit.setVisible(false);
     this.camera.add(this.cockpit.root);
     this.applyTimeOfDay(this.timeOfDay);
     this.applyQuality(this.quality);
@@ -825,16 +827,17 @@ export class AlQadarifEngine {
           this.weaponRig.visible = !v;
         } else if (this.traversal === 'vehicle' && this.activeVehicle) {
           this.activeVehicle.mesh.visible = true;
-          this.cockpit?.setVisible(!v && this.activeVehicle.kind !== 'tank');
+          this.cockpit?.setVisible(!v && this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike');
         }
         this.emitSnapshot();
       },
       setCockpitView: (cockpitOn: boolean) => {
         this.thirdPerson = !cockpitOn;
         if (this.traversal === 'vehicle' && this.activeVehicle) {
-          this.activeVehicle.mesh.visible = !cockpitOn;
-          this.cockpit?.setVisible(cockpitOn && this.activeVehicle.kind !== 'tank');
-          if (cockpitOn && this.activeVehicle.physics) {
+          const hasCockpit = this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike';
+          this.activeVehicle.mesh.visible = !(cockpitOn && hasCockpit);
+          this.cockpit?.setVisible(cockpitOn && hasCockpit);
+          if (cockpitOn && hasCockpit && this.activeVehicle.physics) {
             const p = this.activeVehicle.physics;
             this.cockpit?.updateInstruments({
               speedKmh: Math.abs(p.vForward) * 3.6,
@@ -4543,8 +4546,8 @@ export class AlQadarifEngine {
       return;
     }
 
-    // 1. Check nearby MLRS, Small Artillery Howitzer & Tactical Drone stations ("استخدام"!)
-    const nearStation = this.findNearestSupportStation(8.5);
+    // 1. Check nearby MLRS, Small Artillery Howitzer & Tactical Drone stations (generous 12.5m radius!)
+    const nearStation = this.findNearestSupportStation(12.5);
     if (nearStation) {
       this.activeStation = nearStation;
       this.tabletOpen = true;
@@ -4672,8 +4675,15 @@ export class AlQadarifEngine {
     if (this.traversal === 'jet' || this.traversal === 'vehicle') {
       return ARABIC_LABELS.touch.exit;
     }
-    // EXACT MANDATORY LABEL "استخدام" for MLRS, Small Artillery & Tactical Drone!
-    if (this.findNearestSupportStation(6.8)) return 'استخدام';
+    // Clear Arabic action labels for MLRS ("استخدام قاذفة الصواريخ"), Artillery & Drone!
+    const nearSt = this.findNearestSupportStation(12.5);
+    if (nearSt) {
+      return nearSt.kind === 'mlrs'
+        ? 'استخدام قاذفة الصواريخ'
+        : nearSt.kind === 'howitzer'
+          ? 'استخدام المدفعية'
+          : 'تشغيل المسيرة';
+    }
     // Friendly camp soldiers command menu prompt
     if (this.findNearestFriendlySoldier(6.0)) return 'تحدث / أوامر';
     const veh = this.findNearestVehicle(12.5);
@@ -5133,115 +5143,141 @@ export class AlQadarifEngine {
       return;
     }
 
-    if (this.gameMode === 'title') {
-      this.updateTitleCamera(dt);
-    } else if (this.gameMode === 'playing') {
-      this.updateSimulation(simDt, dt);
-    }
-
-    // Rotate HQ radar dishes, sweep watchtower searchlights, animate cloth flags, volumetrics, water ripples & distance-cull planar reflectors
-    for (const r of this.rotors) r.rotation.y += dt * 0.55;
-    for (const sp of this.searchlightPivots) {
-      sp.pivot.rotation.y = sp.baseY + Math.sin(this.elapsed * 0.36 + sp.phase) * 0.42;
-    }
-    for (const fm of this.flagShaders) fm.uniforms.uTime.value = this.elapsed;
-    for (const v of this.volumetricShaders) v.mat.uniforms.uTime.value = this.elapsed;
-    const useHeavy = this.shouldUseHeavyEffects();
-    const usePlanar = useHeavy && this.canUseHalfFloatRT;
-    const camWorldX = this.camera.position.x + this.originX;
-    const camWorldZ = this.camera.position.z + this.originZ;
-    const directOut = this.composer && useHeavy ? 0.0 : 1.0;
-    // Cap live planar reflectors to the 2 nearest visible surfaces to prevent VRAM / FBO thrashing
-    const candidates = this._reflectorCandidates;
-    candidates.length = 0;
-    for (let i = 0; i < this.reflectorMeta.length; i++) {
-      const meta = this.reflectorMeta[i];
-      meta.shader.uniforms.uTime.value = this.elapsed;
-      if (meta.shader.uniforms.uDirectOutput) {
-        meta.shader.uniforms.uDirectOutput.value = directOut;
+    try {
+      if (this.gameMode === 'title') {
+        this.updateTitleCamera(dt);
+      } else if (this.gameMode === 'playing') {
+        this.updateSimulation(simDt, dt);
       }
-      meta.reflector.visible = false;
-      meta.fallbackMesh.visible = true;
-      if (usePlanar) {
-        const dx = meta.worldX - camWorldX;
-        const dz = meta.worldZ - camWorldZ;
-        const distSq = dx * dx + dz * dz;
-        if (distSq <= meta.maxDistSq) {
-          candidates.push({ idx: i, distSq });
+
+      // Rotate HQ radar dishes, sweep watchtower searchlights, animate cloth flags, volumetrics, water ripples & distance-cull planar reflectors
+      for (const r of this.rotors) r.rotation.y += dt * 0.55;
+      for (const sp of this.searchlightPivots) {
+        sp.pivot.rotation.y = sp.baseY + Math.sin(this.elapsed * 0.36 + sp.phase) * 0.42;
+      }
+      for (const fm of this.flagShaders) fm.uniforms.uTime.value = this.elapsed;
+      for (const v of this.volumetricShaders) v.mat.uniforms.uTime.value = this.elapsed;
+      const useHeavy = this.shouldUseHeavyEffects();
+      const usePlanar = useHeavy && this.canUseHalfFloatRT;
+      const camWorldX = this.camera.position.x + this.originX;
+      const camWorldZ = this.camera.position.z + this.originZ;
+      const directOut = this.composer && useHeavy ? 0.0 : 1.0;
+      // Cap live planar reflectors to the 2 nearest visible surfaces to prevent VRAM / FBO thrashing
+      const candidates = this._reflectorCandidates;
+      candidates.length = 0;
+      for (let i = 0; i < this.reflectorMeta.length; i++) {
+        const meta = this.reflectorMeta[i];
+        meta.shader.uniforms.uTime.value = this.elapsed;
+        if (meta.shader.uniforms.uDirectOutput) {
+          meta.shader.uniforms.uDirectOutput.value = directOut;
         }
-      }
-    }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => a.distSq - b.distSq);
-      const maxActive = this.quality === 'mobile' ? 1 : 2;
-      for (let k = 0; k < Math.min(maxActive, candidates.length); k++) {
-        const meta = this.reflectorMeta[candidates[k].idx];
-        meta.reflector.visible = true;
-        meta.fallbackMesh.visible = false;
-      }
-    }
-    this.updateAmbientDust(dt);
-    this.tireTracks?.update(this.elapsed, dt);
-    this.dustUniforms.uTime.value = this.elapsed;
-    this.skyUniforms.uTime.value = this.elapsed;
-    this.skyMesh.position.copy(this.camera.position);
-
-    // Keep shadow frustum anchored tightly around camera
-    if (!this.isSoftwareGl && this.sunLight.castShadow) {
-      this.sunLight.target.position.set(this.playerX - this.originX, this.playerY, this.playerZ - this.originZ);
-      this.sunLight.position.set(
-        this.playerX - this.originX - (this.timeOfDay === 'night' ? -90 : 120),
-        this.timeOfDay === 'day' ? 160 : 82,
-        this.playerZ - this.originZ - 110,
-      );
-    }
-
-    // Render through EffectComposer on all GPU presets (including "جوال")
-    if (this.colorGradingPass) {
-      this.colorGradingPass.uniforms.uTime.value = this.elapsed;
-      this.colorGradingPass.uniforms.uThermal.value =
-        this.tabletOpen && this.droneCameraActive && this.droneThermal ? 1.0 : 0.0;
-    }
-    // Render 3 real-time cockpit mirrors (hiding reflectors so mirror passes never recurse into HalfFloatType FBOs!)
-    const showCockpit = Boolean(this.cockpit && this.traversal === 'vehicle' && !this.thirdPerson && this.activeVehicle && this.activeVehicle.kind !== 'tank');
-    if (this.cockpit && this.activeVehicle) {
-      if (showCockpit) {
-        this.cockpit.setVisible(true);
-        this.activeVehicle.mesh.visible = true;
-        this._tmpVec3B.set(this.activeVehicle.worldX - this.originX, this.activeVehicle.worldY, this.activeVehicle.worldZ - this.originZ);
-        this.cockpit.renderMirrors(
-          this.renderer,
-          this.scene,
-          this._tmpVec3B,
-          this.activeVehicle.yaw,
-          this.quality === 'mobile',
-          this.isSoftwareGl,
-          this.reflectors,
-        );
-        // Hide exterior chassis during main windshield pass so nothing clips interior dashboard!
-        this.activeVehicle.mesh.visible = false;
-      } else {
-        this.cockpit.setVisible(false);
-        this.activeVehicle.mesh.visible = true;
-      }
-    }
-
-    if (this.composer && useHeavy) {
-      try {
-        this.composer.render();
-      } catch {
-        this.composer = null;
-        this.bloomPass = null;
-        this.colorGradingPass = null;
-        for (const meta of this.reflectorMeta) {
-          if (meta.shader.uniforms.uDirectOutput) {
-            meta.shader.uniforms.uDirectOutput.value = 1.0;
+        meta.reflector.visible = false;
+        meta.fallbackMesh.visible = true;
+        if (usePlanar) {
+          const dx = meta.worldX - camWorldX;
+          const dz = meta.worldZ - camWorldZ;
+          const distSq = dx * dx + dz * dz;
+          if (distSq <= meta.maxDistSq) {
+            candidates.push({ idx: i, distSq });
           }
         }
+      }
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => a.distSq - b.distSq);
+        const maxActive = this.quality === 'mobile' ? 1 : 2;
+        for (let k = 0; k < Math.min(maxActive, candidates.length); k++) {
+          const meta = this.reflectorMeta[candidates[k].idx];
+          meta.reflector.visible = true;
+          meta.fallbackMesh.visible = false;
+        }
+      }
+      this.updateAmbientDust(dt);
+      this.tireTracks?.update(this.elapsed, dt);
+      this.dustUniforms.uTime.value = this.elapsed;
+      this.skyUniforms.uTime.value = this.elapsed;
+      this.skyMesh.position.copy(this.camera.position);
+
+      // Keep shadow frustum anchored tightly around camera
+      if (!this.isSoftwareGl && this.sunLight.castShadow) {
+        this.sunLight.target.position.set(this.playerX - this.originX, this.playerY, this.playerZ - this.originZ);
+        this.sunLight.position.set(
+          this.playerX - this.originX - (this.timeOfDay === 'night' ? -90 : 120),
+          this.timeOfDay === 'day' ? 160 : 82,
+          this.playerZ - this.originZ - 110,
+        );
+      }
+
+      // Render through EffectComposer on Ultra GPU preset
+      if (this.colorGradingPass) {
+        this.colorGradingPass.uniforms.uTime.value = this.elapsed;
+        this.colorGradingPass.uniforms.uThermal.value =
+          this.tabletOpen && this.droneCameraActive && this.droneThermal ? 1.0 : 0.0;
+      }
+      // Render 3 real-time cockpit mirrors (disabled on tank & dirt bike!)
+      const showCockpit = Boolean(
+        this.cockpit &&
+        this.traversal === 'vehicle' &&
+        !this.thirdPerson &&
+        this.activeVehicle &&
+        this.activeVehicle.kind !== 'tank' &&
+        this.activeVehicle.kind !== 'bike',
+      );
+      if (this.cockpit && this.activeVehicle) {
+        if (showCockpit) {
+          this.cockpit.setVisible(true);
+          this.activeVehicle.mesh.visible = true;
+          this._tmpVec3B.set(
+            this.activeVehicle.worldX - this.originX,
+            this.activeVehicle.worldY,
+            this.activeVehicle.worldZ - this.originZ,
+          );
+          this.cockpit.renderMirrors(
+            this.renderer,
+            this.scene,
+            this._tmpVec3B,
+            this.activeVehicle.yaw,
+            this.quality === 'mobile',
+            this.isSoftwareGl,
+            this.reflectors,
+          );
+          // Hide exterior chassis during main windshield pass so nothing clips interior dashboard!
+          this.activeVehicle.mesh.visible = false;
+        } else {
+          this.cockpit.setVisible(false);
+          this.activeVehicle.mesh.visible = true;
+        }
+      }
+
+      if (this.composer && useHeavy) {
+        try {
+          this.composer.render();
+        } catch {
+          this.composer = null;
+          this.bloomPass = null;
+          this.colorGradingPass = null;
+          for (const meta of this.reflectorMeta) {
+            if (meta.shader.uniforms.uDirectOutput) {
+              meta.shader.uniforms.uDirectOutput.value = 1.0;
+            }
+          }
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.setRenderTarget(null);
         this.renderer.render(this.scene, this.camera);
       }
-    } else {
-      this.renderer.render(this.scene, this.camera);
+    } catch (err) {
+      // Never allow a single frame fault (e.g. entering vehicle or WebGL quirk) to kill the loop or black out screen!
+      console.error('[Engine frame recovery]', err);
+      this.cockpit?.setVisible(false);
+      if (this.activeVehicle) this.activeVehicle.mesh.visible = true;
+      try {
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.scene, this.camera);
+      } catch {
+        // Ignore secondary render fault
+      }
     }
 
     this.snapshotAccum += dt;
@@ -5935,15 +5971,23 @@ export class AlQadarifEngine {
     this.playerZ = v.worldZ;
     this.yaw = v.yaw;
 
-    const lx = v.worldX - this.originX;
-    const lz = v.worldZ - this.originZ;
+    const safeWorldX = Number.isFinite(v.worldX) ? v.worldX : this.playerX;
+    const safeWorldY = Number.isFinite(v.worldY) ? v.worldY : 0.2;
+    const safeWorldZ = Number.isFinite(v.worldZ) ? v.worldZ : this.playerZ;
+    const safeYaw = Number.isFinite(v.yaw) ? v.yaw : this.yaw;
+    v.worldX = safeWorldX;
+    v.worldY = safeWorldY;
+    v.worldZ = safeWorldZ;
+    v.yaw = safeYaw;
+    const lx = safeWorldX - this.originX;
+    const lz = safeWorldZ - this.originZ;
     const shake = this.trauma * this.trauma;
-    const absSpeedMps = Math.abs(p.vForward);
+    const absSpeedMps = Number.isFinite(p.vForward) ? Math.abs(p.vForward) : 0;
     // Kicking tire dust plume on high-speed desert/shoulder driving!
     if (absSpeedMps > 9.5 && Math.random() < (onAsphalt ? 0.22 : 0.65)) {
-      this._tmpVec3B.set(rlWorldX - this.originX, v.worldY + 0.25, rlWorldZ - this.originZ);
+      this._tmpVec3B.set(rlWorldX - this.originX, safeWorldY + 0.25, rlWorldZ - this.originZ);
       this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
-      this._tmpVec3B.set(rrWorldX - this.originX, v.worldY + 0.25, rrWorldZ - this.originZ);
+      this._tmpVec3B.set(rrWorldX - this.originX, safeWorldY + 0.25, rrWorldZ - this.originZ);
       this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
     }
 
@@ -5962,22 +6006,26 @@ export class AlQadarifEngine {
       v.mesh.visible = true;
       const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : v.kind === 'bike' ? 5.6 : 10.6;
       const height = v.kind === 'truck' ? 5.8 : v.kind === 'bike' ? 2.4 : 4.6;
-      this._tmpVec3.set(lx + Math.sin(v.yaw) * dist + sx, v.worldY + height + sy, lz + Math.cos(v.yaw) * dist);
-      this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-9 * dt));
-      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + (v.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(v.yaw) * 4.5);
+      this._tmpVec3.set(lx + Math.sin(safeYaw) * dist + sx, safeWorldY + height + sy, lz + Math.cos(safeYaw) * dist);
+      if (!Number.isFinite(this.camera.position.x) || !Number.isFinite(this.camera.position.y) || !Number.isFinite(this.camera.position.z)) {
+        this.camera.position.copy(this._tmpVec3);
+      } else {
+        this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-9 * dt));
+      }
+      this.camera.lookAt(lx - Math.sin(safeYaw) * 4.5, safeWorldY + (v.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(safeYaw) * 4.5);
     } else {
       // First-Person Armored 3D Cockpit View (disabled on tank/dirt bike)
       const eyeForward = v.kind === 'truck' ? 1.85 : v.kind === 'bike' ? 0.15 : 0.45;
       const eyeHeight = v.kind === 'truck' ? 2.5 : v.kind === 'tank' ? 2.55 : v.kind === 'bike' ? 1.58 : 1.95;
       this.camera.position.set(
-        lx - Math.sin(v.yaw) * eyeForward + sx * 0.25,
-        v.worldY + eyeHeight + p.bumpOffset + sy * 0.25,
-        lz - Math.cos(v.yaw) * eyeForward,
+        lx - Math.sin(safeYaw) * eyeForward + sx * 0.25,
+        safeWorldY + eyeHeight + (Number.isFinite(p.bumpOffset) ? p.bumpOffset : 0) + sy * 0.25,
+        lz - Math.cos(safeYaw) * eyeForward,
       );
       this.camera.lookAt(
-        lx - Math.sin(v.yaw) * 45,
-        v.worldY + eyeHeight - (v.kind === 'bike' ? 0.35 : 0.55),
-        lz - Math.cos(v.yaw) * 45,
+        lx - Math.sin(safeYaw) * 45,
+        safeWorldY + eyeHeight - (v.kind === 'bike' ? 0.35 : 0.55),
+        lz - Math.cos(safeYaw) * 45,
       );
       if (this.cockpit && v.kind !== 'tank' && v.kind !== 'bike') {
         const portrait = this.camera.aspect < 0.9;
@@ -6219,6 +6267,7 @@ export class AlQadarifEngine {
       nearVehicle: this.vehicles.some((v) => v.kind !== 'jet' && !v.destroyed && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 12.5),
       nearJet: this.vehicles.some((v) => v.kind === 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 18),
       nearDrone: Math.hypot(this.dronePadX - this.playerX, this.dronePadZ - this.playerZ) < 14,
+      nearSupportStationKind: this.findNearestSupportStation(12.5)?.kind ?? null,
       radioPlaying: this.radioPlaying,
       prone: this.prone,
       loadProgress: this.loadProgress,
@@ -6269,38 +6318,62 @@ export class AlQadarifEngine {
     this.sound.speakArabic(cry);
   }
 
+  public openNearestSupportStation(): void {
+    const st = this.findNearestSupportStation(12.5);
+    if (!st) {
+      this.notify('اقترب من قاذفة الصواريخ أو المدفعية أو المسيرة');
+      return;
+    }
+    this.sound.unlock();
+    this.activeStation = st;
+    this.tabletOpen = true;
+    this.droneChoiceOpen = st.kind === 'drone';
+    this.droneCameraActive = false;
+    this.squadMenuOpen = false;
+    this.sound.playRadioSquelch();
+    this.emitSnapshot();
+  }
+
   public boardNearestVehicleOrSteal(): void {
     if (this.traversal === 'vehicle' || this.traversal === 'jet') {
       this.triggerInteract();
       return;
     }
-    // Try military vehicles / dirt bike first — board directly with unified 12.5m radius!
-    const nearestMil = this.findNearestVehicle(12.5);
-    if (nearestMil && !nearestMil.destroyed && nearestMil.kind !== 'jet') {
-      this.activeVehicle = nearestMil;
+    const enterVehicle = (veh: DrivableEntity) => {
+      this.activeVehicle = veh;
       this.traversal = 'vehicle';
       this.weaponRig.visible = false;
       this.thirdPersonAvatar.visible = false;
-      this.yaw = nearestMil.yaw;
-      if (nearestMil.kind === 'tank') {
+      this.cockpit?.setVisible(false);
+      veh.mesh.visible = true;
+      this.yaw = veh.yaw;
+      if (veh.kind === 'tank') {
         this.tankTurretYaw = 0;
         this.tankCannonPitch = 0;
       }
-      if (!nearestMil.physics) {
-        nearestMil.physics = createVehiclePhysicsState(nearestMil.worldX, nearestMil.worldZ, nearestMil.yaw);
+      if (!veh.physics) {
+        veh.physics = createVehiclePhysicsState(veh.worldX, veh.worldZ, veh.yaw);
       }
-      const lx = nearestMil.worldX - this.originX;
-      const lz = nearestMil.worldZ - this.originZ;
-      const dist = nearestMil.kind === 'truck' ? 14.5 : nearestMil.kind === 'tank' ? 12.8 : nearestMil.kind === 'bike' ? 5.6 : 10.6;
-      const height = nearestMil.kind === 'truck' ? 5.8 : nearestMil.kind === 'bike' ? 2.4 : 4.6;
-      this.cockpit?.setVisible(false);
-      nearestMil.mesh.visible = true;
-      this.camera.position.set(lx + Math.sin(nearestMil.yaw) * dist, nearestMil.worldY + height, lz + Math.cos(nearestMil.yaw) * dist);
-      this.camera.lookAt(lx - Math.sin(nearestMil.yaw) * 4.5, nearestMil.worldY + (nearestMil.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(nearestMil.yaw) * 4.5);
+      this.shiftFloatingOriginTo(veh.worldX, veh.worldZ);
+      const lx = veh.worldX - this.originX;
+      const lz = veh.worldZ - this.originZ;
+      const dist = veh.kind === 'truck' ? 14.5 : veh.kind === 'tank' ? 12.8 : veh.kind === 'bike' ? 5.6 : 10.6;
+      const height = veh.kind === 'truck' ? 5.8 : veh.kind === 'bike' ? 2.4 : 4.6;
+      this.camera.fov = 68;
+      this.camera.updateProjectionMatrix();
+      this.camera.rotation.order = 'YXZ';
+      this.camera.position.set(lx + Math.sin(veh.yaw) * dist, veh.worldY + height, lz + Math.cos(veh.yaw) * dist);
+      this.camera.lookAt(lx - Math.sin(veh.yaw) * 4.5, veh.worldY + (veh.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(veh.yaw) * 4.5);
       this.thirdPerson = true;
       this.sound.playVehicleDoorSlam();
-      this.notify(nearestMil.kind === 'bike' ? 'ركوب الدراجة النارية' : ARABIC_LABELS.prompts.driveArmor);
+      this.notify(veh.kind === 'bike' ? 'ركوب الدراجة النارية' : ARABIC_LABELS.prompts.driveArmor);
       this.emitSnapshot();
+    };
+
+    // Try military vehicles / dirt bike first — board directly with unified 12.5m radius!
+    const nearestMil = this.findNearestVehicle(12.5);
+    if (nearestMil && !nearestMil.destroyed && nearestMil.kind !== 'jet') {
+      enterVehicle(nearestMil);
       return;
     }
     // Steal nearest civilian AI traffic car -> raises Wanted Level!
@@ -6315,18 +6388,14 @@ export class AlQadarifEngine {
       this.squadSubtitleAr = 'الشرطة! أوقف المركبة فوراً ولا تحاول الهرب!';
       this.squadSubtitleTimer = 4.5;
       this.sound.speakArabic(this.squadSubtitleAr);
-      // Spawn player inside the closest pickup or teleport a drivable pickup here
       const baseVeh = this.vehicles.find((v) => v.kind === 'pickup' && !v.destroyed) ?? this.vehicles.find((v) => v.kind === 'vehicle' && !v.destroyed);
       if (baseVeh) {
         baseVeh.worldX = trafficCar.x;
-        baseVeh.worldY = trafficCar.y;
+        baseVeh.worldY = Number.isFinite(trafficCar.y) ? trafficCar.y : 0.2;
         baseVeh.worldZ = trafficCar.z;
         baseVeh.yaw = trafficCar.yaw;
         baseVeh.physics = createVehiclePhysicsState(trafficCar.x, trafficCar.z, trafficCar.yaw, '4wd');
-        this.activeVehicle = baseVeh;
-        this.traversal = 'vehicle';
-        this.thirdPerson = true;
-        this.emitSnapshot();
+        enterVehicle(baseVeh);
       }
       return;
     }

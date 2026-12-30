@@ -96,12 +96,18 @@ export function Minimap({
       {/* Circular Radar Minimap matching both On-Foot & Driving reference screenshots */}
       <button
         type="button"
-        onClick={onOpenFullMap}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenFullMap();
+        }}
         aria-label="فتح الخريطة الكاملة"
         data-testid="minimap-button"
-        className="relative h-[112px] w-[112px] overflow-hidden rounded-full border-[3px] border-[#d9b272]/80 bg-[#14110d] p-0 shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-transform active:scale-95 sm:h-[136px] sm:w-[136px]"
+        className="relative h-[112px] w-[112px] cursor-pointer touch-manipulation overflow-hidden rounded-full border-[3px] border-[#d9b272]/80 bg-[#14110d] p-0 shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-transform active:scale-95 sm:h-[136px] sm:w-[136px]"
       >
-        <canvas ref={canvasRef} width={156} height={156} className="block h-full w-full" />
+        <canvas ref={canvasRef} width={156} height={156} className="pointer-events-none block h-full w-full" />
       </button>
 
       {/* Health (Green) & Armor/Shield (Blue/Gray) Bars directly underneath circle */}
