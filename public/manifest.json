@@ -1,0 +1,21 @@
+{
+  "name": "القضارف: ساعة الصفر",
+  "short_name": "القضارف",
+  "description": "لعبة تكتيكية مفتوحة ثلاثية الأبعاد بمساحة 120 كم² مع معسكرين ومدينة قابلة للدخول والتدمير.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#14100c",
+  "theme_color": "#14100c",
+  "icons": [
+    {
+      "src": "./assets/aistudio/1798556597587_cd51767d.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

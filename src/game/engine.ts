@@ -181,6 +181,7 @@ export interface HudSnapshot {
   prone: boolean;
   loadProgress: number;
   loadStageAr: string;
+  fps: number;
 }
 
 interface DrivableEntity {
@@ -601,7 +602,17 @@ export class AlQadarifEngine {
   private _tmpNormal = new THREE.Vector3();
   private _tmpMatrix = new THREE.Matrix4();
   private _tmpColor = new THREE.Color();
+  private _tmpVec3C = new THREE.Vector3();
+  private _tmpVec3D = new THREE.Vector3();
+  private _tmpVec3E = new THREE.Vector3();
+  private _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private currentFps = 60;
   private resizeObserver: ResizeObserver | null = null;
+  private handleOrientationChange = (): void => {
+    window.setTimeout(() => this.onResize(), 80);
+  };
 
   constructor(container: HTMLElement, onSnapshot: (snap: HudSnapshot) => void, initialQuality: GraphicsQuality) {
     this.container = container;
@@ -667,7 +678,6 @@ export class AlQadarifEngine {
     this.buildPlayerAndWeapons();
     this.cockpit = buildArmoredCockpitSystem(this.texPack);
     this.camera.add(this.cockpit.root);
-    this.setupPostProcessing();
     this.applyTimeOfDay(this.timeOfDay);
     this.applyQuality(this.quality);
     this.shiftFloatingOriginTo(this.playerX, this.playerZ);
@@ -1110,16 +1120,24 @@ export class AlQadarifEngine {
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.setPixelRatio(this.getTargetDpr());
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.quality !== 'mobile';
+    this.renderer.shadowMap.type = this.quality === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.canUseHalfFloatRT = canRenderHalfFloat(this.renderer);
     this.container.appendChild(this.renderer.domElement);
   }
 
   private getTargetDpr(): number {
     if (this.isSoftwareGl) return 1;
-    const cap = this.quality === 'ultra' ? 2.0 : this.quality === 'balanced' ? 1.5 : 1.25;
+    const cap = this.quality === 'ultra' ? 2.0 : this.quality === 'balanced' ? 1.25 : 1.0;
     return Math.min(window.devicePixelRatio || 1, cap);
+  }
+
+  private shouldUseHeavyEffects(q: GraphicsQuality = this.quality): boolean {
+    return q === 'ultra' && !this.isSoftwareGl;
+  }
+
+  private getFogMultiplier(q: GraphicsQuality = this.quality): number {
+    return q === 'mobile' ? 1.38 : q === 'balanced' ? 1.14 : 1.0;
   }
 
   private initSceneAssets(): void {
@@ -3609,7 +3627,7 @@ export class AlQadarifEngine {
       this.hemiLight.color.setHex(0xbad6f5);
       this.hemiLight.groundColor.setHex(0xa88a62);
       this.hemiLight.intensity = 1.05;
-      this.scene.fog = new THREE.FogExp2(0xe2d2b5, 0.00048);
+      this.scene.fog = new THREE.FogExp2(0xe2d2b5, 0.00048 * this.getFogMultiplier());
       this.scene.background = new THREE.Color(0xe2d2b5);
       this.skyUniforms.uFogColor.value.setHex(0xe2d2b5);
       this.renderer.toneMappingExposure = 1.15;
@@ -3631,7 +3649,7 @@ export class AlQadarifEngine {
       this.hemiLight.color.setHex(0x7c9bc4);
       this.hemiLight.groundColor.setHex(0x8e6239);
       this.hemiLight.intensity = 0.85;
-      this.scene.fog = new THREE.FogExp2(0xdc985a, 0.00056);
+      this.scene.fog = new THREE.FogExp2(0xdc985a, 0.00056 * this.getFogMultiplier());
       this.scene.background = new THREE.Color(0xdc985a);
       this.skyUniforms.uFogColor.value.setHex(0xdc985a);
       this.renderer.toneMappingExposure = 1.15;
@@ -3654,7 +3672,7 @@ export class AlQadarifEngine {
       this.hemiLight.color.setHex(0x3a5a85);
       this.hemiLight.groundColor.setHex(0x161a24);
       this.hemiLight.intensity = 0.56;
-      this.scene.fog = new THREE.FogExp2(0x172b47, 0.00064);
+      this.scene.fog = new THREE.FogExp2(0x172b47, 0.00064 * this.getFogMultiplier());
       this.scene.background = new THREE.Color(0x172b47);
       this.skyUniforms.uFogColor.value.setHex(0x172b47);
       this.renderer.toneMappingExposure = 1.15;
@@ -3736,35 +3754,107 @@ export class AlQadarifEngine {
   public applyQuality(q: GraphicsQuality): void {
     this.quality = q;
     this.renderer.setPixelRatio(this.getTargetDpr());
-    // Keep shadows, sky, lighting, PBR textures, planar water reflections & post-processing live on "جوال" (DPR capped at 1.25)
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    const usePlanar = !this.isSoftwareGl && this.canUseHalfFloatRT;
+
+    const useHeavy = this.shouldUseHeavyEffects(q);
+    const shadowsEnabled = !this.isSoftwareGl && q !== 'mobile';
+    const nextShadowType = q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const shadowChanged =
+      this.renderer.shadowMap.enabled !== shadowsEnabled || this.renderer.shadowMap.type !== nextShadowType;
+
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.renderer.shadowMap.type = nextShadowType;
+    this.renderer.shadowMap.autoUpdate = shadowsEnabled;
+    if (this.sunLight) {
+      this.sunLight.castShadow = shadowsEnabled;
+      const shadowDim = q === 'ultra' ? 2048 : 1024;
+      const frustum = q === 'ultra' ? 95 : 70;
+      this.sunLight.shadow.camera.left = -frustum;
+      this.sunLight.shadow.camera.right = frustum;
+      this.sunLight.shadow.camera.top = frustum;
+      this.sunLight.shadow.camera.bottom = -frustum;
+      this.sunLight.shadow.camera.near = q === 'ultra' ? 10 : 15;
+      this.sunLight.shadow.camera.far = q === 'ultra' ? 420 : 300;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+      if (this.sunLight.shadow.mapSize.x !== shadowDim || this.sunLight.shadow.mapSize.y !== shadowDim) {
+        this.sunLight.shadow.mapSize.set(shadowDim, shadowDim);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      if (!shadowsEnabled && this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    if (shadowChanged) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) m.needsUpdate = true;
+        } else if (mesh.material) {
+          mesh.material.needsUpdate = true;
+        }
+      });
+    }
+
+    // Tighter camera far plane + scaled sky dome on Mobile & Balanced (sky never clips!)
+    const nextFar = q === 'mobile' ? 2200 : q === 'balanced' ? 4200 : 9500;
+    this.camera.far = nextFar;
+    this.camera.updateProjectionMatrix();
+    if (this.skyMesh) {
+      this.skyMesh.scale.setScalar(q === 'mobile' ? 0.22 : q === 'balanced' ? 0.45 : 1.0);
+    }
+    const baseFog = this.timeOfDay === 'day' ? 0.00048 : this.timeOfDay === 'dusk' ? 0.00056 : 0.00064;
+    const fog = this.scene.fog as THREE.FogExp2 | null;
+    if (fog) {
+      fog.density = baseFog * this.getFogMultiplier(q);
+      for (const fm of this.flagShaders) fm.uniforms.uFogDensity.value = fog.density;
+      for (const v of this.volumetricShaders) v.mat.uniforms.uFogDensity.value = fog.density;
+      for (const meta of this.reflectorMeta) meta.shader.uniforms.uFogDensity.value = fog.density;
+    }
+
+    // Multi-pass planar reflectors & HDR bloom EffectComposer are ONLY active on Ultra ("فائق")
+    const usePlanar = useHeavy && this.canUseHalfFloatRT;
     const reflSize = this.getReflectorSize(q);
     this.tireTracks?.setMobileMode(q === 'mobile');
     for (const r of this.reflectors) {
-      r.visible = false; // Visibility is capped dynamically per frame in tick()
-      try {
-        r.getRenderTarget().setSize(reflSize, reflSize);
-      } catch {
-        // Ignore if reflector render target is already disposed
+      r.visible = false;
+      if (usePlanar) {
+        try {
+          r.getRenderTarget().setSize(reflSize, reflSize);
+        } catch {
+          // Ignore if reflector render target is already disposed
+        }
       }
     }
     for (const fb of this.mobileReflectionFallbacks) {
       fb.mesh.visible = !usePlanar;
     }
-    const shadowDim = q === 'mobile' ? 1024 : 2048;
-    if (this.sunLight && (this.sunLight.shadow.mapSize.x !== shadowDim || this.sunLight.shadow.mapSize.y !== shadowDim)) {
-      this.sunLight.shadow.mapSize.set(shadowDim, shadowDim);
-      this.sunLight.shadow.map?.dispose();
-      this.sunLight.shadow.map = null;
+    if (useHeavy) {
+      if (!this.composer) {
+        this.setupPostProcessing();
+      }
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.42;
+        this.bloomPass.radius = 0.48;
+        this.bloomPass.threshold = 0.92;
+      }
+    } else if (this.composer) {
+      try {
+        this.composer.dispose();
+      } catch {
+        // Ignore disposal quirks across Three.js versions
+      }
+      this.composer = null;
+      this.bloomPass = null;
+      this.colorGradingPass = null;
     }
-    if (!this.composer && !this.isSoftwareGl) {
-      this.setupPostProcessing();
-    }
-    if (this.bloomPass) {
-      this.bloomPass.strength = 0.42;
-      this.bloomPass.radius = 0.48;
-      this.bloomPass.threshold = 0.92;
+    const directOut = this.composer && useHeavy ? 0.0 : 1.0;
+    for (const meta of this.reflectorMeta) {
+      if (meta.shader.uniforms.uDirectOutput) {
+        meta.shader.uniforms.uDirectOutput.value = directOut;
+      }
     }
     this.onResize();
     this.emitSnapshot();
@@ -3802,6 +3892,7 @@ export class AlQadarifEngine {
 
     this.resizeObserver = new ResizeObserver(() => this.onResize());
     this.resizeObserver.observe(this.container);
+    window.addEventListener('orientationchange', this.handleOrientationChange);
   }
 
   private handleContextLost = (e: Event): void => {
@@ -3818,7 +3909,9 @@ export class AlQadarifEngine {
     this.envBuiltForTod = null;
     this.updateEnvironmentMap(this.timeOfDay);
     this.sunLight.shadow.map = null;
-    this.setupPostProcessing();
+    if (this.shouldUseHeavyEffects()) {
+      this.setupPostProcessing();
+    }
     this.onResize();
   };
 
@@ -4898,6 +4991,13 @@ export class AlQadarifEngine {
     this.lastTime = now;
     const dt = Math.min(rawDt, 0.05);
     this.elapsed += dt;
+    this.fpsFrames++;
+    this.fpsAccum += rawDt;
+    if (this.fpsAccum >= 0.5) {
+      this.currentFps = Math.max(1, Math.min(144, Math.round(this.fpsFrames / this.fpsAccum)));
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
 
     // Hitstop pauses physics briefly on heavy impacts while camera shake keeps running
     let simDt = dt;
@@ -4932,10 +5032,11 @@ export class AlQadarifEngine {
     }
     for (const fm of this.flagShaders) fm.uniforms.uTime.value = this.elapsed;
     for (const v of this.volumetricShaders) v.mat.uniforms.uTime.value = this.elapsed;
-    const usePlanar = !this.isSoftwareGl && this.canUseHalfFloatRT;
+    const useHeavy = this.shouldUseHeavyEffects();
+    const usePlanar = useHeavy && this.canUseHalfFloatRT;
     const camWorldX = this.camera.position.x + this.originX;
     const camWorldZ = this.camera.position.z + this.originZ;
-    const directOut = this.composer && !this.isSoftwareGl ? 0.0 : 1.0;
+    const directOut = this.composer && useHeavy ? 0.0 : 1.0;
     // Cap live planar reflectors to the 2 nearest visible surfaces to prevent VRAM / FBO thrashing
     const candidates = this._reflectorCandidates;
     candidates.length = 0;
@@ -5011,7 +5112,7 @@ export class AlQadarifEngine {
       }
     }
 
-    if (this.composer && !this.isSoftwareGl) {
+    if (this.composer && useHeavy) {
       try {
         this.composer.render();
       } catch {
@@ -5074,12 +5175,14 @@ export class AlQadarifEngine {
       if (!this.reloadMagDropped && prog > 0.22 && (this.weaponId === 'rifle' || this.weaponId === 'pistol')) {
         this.reloadMagDropped = true;
         this.sound.playMagDrop();
-        const dropW = new THREE.Vector3(
+        this._tmpVec3C.set(
           this.camera.position.x + this.originX - Math.sin(this.yaw) * 0.45,
           this.camera.position.y - 0.35,
           this.camera.position.z + this.originZ - Math.cos(this.yaw) * 0.45,
         );
-        this.vfx?.spawnShellCasing(dropW, new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)), new THREE.Vector3(0, 1, 0), true);
+        this._tmpVec3D.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+        this._tmpVec3E.set(0, 1, 0);
+        this.vfx?.spawnShellCasing(this._tmpVec3C, this._tmpVec3D, this._tmpVec3E, true);
       }
       if (!this.reloadRackPlayed && prog > 0.68) {
         this.reloadRackPlayed = true;
@@ -5256,7 +5359,9 @@ export class AlQadarifEngine {
           }
         },
         onEnemyShot: (fx, fy, fz, tx, ty, tz) => {
-          this.vfx?.spawnTracer(new THREE.Vector3(fx, fy, fz), new THREE.Vector3(tx, ty, tz), 0xf87171);
+          this._tmpVec3C.set(fx, fy, fz);
+          this._tmpVec3D.set(tx, ty, tz);
+          this.vfx?.spawnTracer(this._tmpVec3C, this._tmpVec3D, 0xf87171);
           this.sound.playRifle();
         },
         onVehicleCollision: (vx, vz, intensity) => {
@@ -5458,8 +5563,8 @@ export class AlQadarifEngine {
     const targetSpeed = 12 + jet.throttle * 180;
     jet.speed = THREE.MathUtils.damp(jet.speed, targetSpeed, 2.2, dt);
 
-    const euler = new THREE.Euler(jet.pitch, jet.yaw, jet.roll, 'YXZ');
-    this._tmpForward.set(0, 0, -1).applyEuler(euler);
+    this._tmpEuler.set(jet.pitch, jet.yaw, jet.roll, 'YXZ');
+    this._tmpForward.set(0, 0, -1).applyEuler(this._tmpEuler);
     jet.worldX += this._tmpForward.x * jet.speed * dt;
     jet.worldY += this._tmpForward.y * jet.speed * dt;
     jet.worldZ += this._tmpForward.z * jet.speed * dt;
@@ -5479,7 +5584,7 @@ export class AlQadarifEngine {
     jet.worldZ = c.z;
 
     jet.mesh.position.set(jet.worldX, jet.worldY, jet.worldZ);
-    jet.mesh.rotation.copy(euler);
+    jet.mesh.rotation.copy(this._tmpEuler);
     if (jet.afterburner) {
       jet.afterburner.visible = jet.throttle > 0.3;
       jet.afterburner.scale.set(1, 0.6 + jet.throttle * 1.4, 1);
@@ -5999,6 +6104,7 @@ export class AlQadarifEngine {
       prone: this.prone,
       loadProgress: this.loadProgress,
       loadStageAr: this.loadStageAr,
+      fps: this.currentFps,
     });
   }
 
@@ -6916,6 +7022,7 @@ export class AlQadarifEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost, false);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.resizeObserver?.disconnect();
+    window.removeEventListener('orientationchange', this.handleOrientationChange);
     this.sound.dispose();
     this.vfx?.dispose();
     this.cockpit?.dispose();

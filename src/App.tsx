@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause, BatteryCharging, Settings } from 'lucide-react';
+import { Volume2, VolumeX, Pause, BatteryCharging, Settings, Smartphone } from 'lucide-react';
 import { AlQadarifEngine, HudSnapshot } from './game/engine';
+import { lockLandscapeFullscreen } from './game/orientation';
 import {
   ARABIC_LABELS,
   formatDistanceArabic,
@@ -99,6 +100,7 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   prone: false,
   loadProgress: 10,
   loadStageAr: 'تهيئة المحرك...',
+  fps: 60,
 };
 
 function detectDefaultQuality(): GraphicsQuality {
@@ -129,6 +131,15 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('autostart') !== '1';
   });
+  const [showFps, setShowFps] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = window.localStorage.getItem('gedaref_show_fps_v1');
+      return saved === null ? detectTouchOrMobile() : saved === '1';
+    } catch {
+      return detectTouchOrMobile();
+    }
+  });
 
   useEffect(() => {
     const el = mountRef.current;
@@ -146,16 +157,37 @@ export default function App() {
       }
     };
     const onResize = () => setIsTouchViewport(detectTouchOrMobile());
+    const onFirstTap = () => {
+      void lockLandscapeFullscreen();
+    };
+    // Best-effort landscape lock on mount without triggering fullscreen gesture warning
+    void lockLandscapeFullscreen(false);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    window.addEventListener('pointerdown', onFirstTap, { once: true, passive: true });
 
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      window.removeEventListener('pointerdown', onFirstTap);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  const toggleFpsCounter = () => {
+    setShowFps((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('gedaref_show_fps_v1', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors in private mode
+      }
+      return next;
+    });
+  };
 
   const showTouchControls = isTouchViewport || snap.quality === 'mobile';
   const weapon = WEAPONS[snap.weaponId];
@@ -205,7 +237,10 @@ export default function App() {
             <button
               type="button"
               data-start="true"
-              onClick={() => engineRef.current?.startGame()}
+              onClick={() => {
+                void lockLandscapeFullscreen();
+                engineRef.current?.startGame();
+              }}
               className="rounded-xl border-2 border-[#f5d287] bg-[#c27b26] px-8 py-3.5 text-lg font-black text-[#120d08] shadow-[0_8px_28px_rgba(0,0,0,0.55)] transition-transform hover:bg-[#d88f32] active:scale-95"
             >
               {ARABIC_LABELS.start}
@@ -710,14 +745,28 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                data-testid="open-controls-editor-btn"
-                onClick={() => setControlsEditorOpen(true)}
-                className="w-full rounded-lg border border-[#f5d287]/45 bg-white/10 py-2 text-xs font-black text-[#f5d287] hover:bg-white/20"
-              >
-                تخصيص الأزرار
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  data-testid="open-controls-editor-btn"
+                  onClick={() => setControlsEditorOpen(true)}
+                  className="flex-1 rounded-lg border border-[#f5d287]/45 bg-white/10 py-2 text-xs font-black text-[#f5d287] hover:bg-white/20"
+                >
+                  تخصيص الأزرار
+                </button>
+                <button
+                  type="button"
+                  data-testid="toggle-fps-btn"
+                  onClick={toggleFpsCounter}
+                  className={`flex-1 rounded-lg border py-2 text-xs font-black transition-colors ${
+                    showFps
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-white/20 bg-white/10 text-slate-200 hover:bg-white/20'
+                  }`}
+                >
+                  {showFps ? 'إخفاء الإطارات' : 'إظهار الإطارات'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -735,12 +784,47 @@ export default function App() {
         onClose={() => setControlsEditorOpen(false)}
       />
 
+      {/* ================= OPTIONAL LIGHTWEIGHT FPS COUNTER ================= */}
+      {showFps && snap.gameMode === 'playing' && !snap.droneCameraActive && (
+        <div
+          dir="ltr"
+          data-testid="fps-counter"
+          className={`pointer-events-none fixed left-3 top-[164px] z-30 rounded-md border border-white/20 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] font-black tabular-nums shadow sm:left-4 sm:top-[194px] sm:text-xs ${
+            snap.fps >= 45 ? 'text-emerald-300' : snap.fps >= 28 ? 'text-amber-300' : 'text-rose-300'
+          }`}
+        >
+          {snap.fps} FPS
+        </div>
+      )}
+
       {/* ================= FAST TRAVEL TRANSITION OVERLAY ================= */}
       {snap.teleporting && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0a08]">
           <div className="text-xl font-black text-[#f5d287]">{ARABIC_LABELS.map.teleporting}</div>
         </div>
       )}
+
+      {/* ================= PORTRAIT ORIENTATION FALLBACK OVERLAY ================= */}
+      <div
+        dir="rtl"
+        data-testid="portrait-rotate-overlay"
+        className="portrait-rotate-overlay fixed inset-0 z-[100] flex-col items-center justify-center gap-5 bg-[#120e0a]/95 p-6 text-center text-[#fff5e2]"
+      >
+        <div className="flex h-20 w-20 items-center justify-center rounded-2xl border-2 border-[#e5b869]/70 bg-[#1e1710] shadow-xl">
+          <Smartphone className="h-10 w-10 -rotate-90 text-[#e5b869]" />
+        </div>
+        <h2 className="text-xl font-black">يرجى تدوير الهاتف للوضع الأفقي للعب</h2>
+        <p className="max-w-xs text-sm font-semibold text-[#e5d9c5]/85">
+          تعمل اللعبة تلقائياً بالوضع الأفقي لتوفير رؤية أوسع وتحكم أدق دون الحاجة لتفعيل التدوير التلقائي في الهاتف.
+        </p>
+        <button
+          type="button"
+          onClick={() => void lockLandscapeFullscreen()}
+          className="rounded-xl border-2 border-[#f5d287] bg-[#c27b26] px-6 py-3 text-sm font-black text-[#120d08] shadow-lg active:scale-95"
+        >
+          التبديل للوضع الأفقي وملء الشاشة
+        </button>
+      </div>
     </div>
   );
 }

@@ -6,6 +6,8 @@
   #root {
     width: 100%;
     height: 100%;
+    width: 100dvw;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -62,4 +64,15 @@
   right: 12px;
   left: auto;
   direction: ltr;
+}
+
+/* Portrait-orientation CSS fallback overlay for mobile browsers blocking JS orientation.lock */
+.portrait-rotate-overlay {
+  display: none;
+}
+
+@media (orientation: portrait) and (max-width: 900px) {
+  .portrait-rotate-overlay {
+    display: flex;
+  }
 }
