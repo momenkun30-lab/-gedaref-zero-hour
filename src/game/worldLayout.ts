@@ -703,8 +703,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * and the main East-West highway corridor so buildings/roads/jets sit flush.
  */
 export function getGroundHeight(x: number, z: number): number {
-  // Flatten main highway corridor (z near 0)
-  const hwFactor = smoothstep(32, 130, Math.abs(z));
+  // Flatten main highway corridor (z near 0) generously so coarse terrain quads never bridge across asphalt
+  const hwFactor = smoothstep(58, 165, Math.abs(z));
+
+  // Flatten Oasis basin & Bedouin camp so reflective water & date palms sit cleanly on level ground
+  const distOasis = Math.hypot(x - -2860, z - -135);
+  const oasisFactor = smoothstep(68, 145, distOasis);
 
   // Flatten friendly compound + runway
   const distFCompound = Math.max(
@@ -736,7 +740,7 @@ export function getGroundHeight(x: number, z: number): number {
   );
   const cityFactor = smoothstep(0, 320, distCity);
 
-  const flatMask = hwFactor * fBaseFactor * eBaseFactor * cityFactor;
+  const flatMask = hwFactor * oasisFactor * fBaseFactor * eBaseFactor * cityFactor;
   if (flatMask <= 0.001) return 0;
 
   // Rolling dunes + distant rocky mesas/ridges + dry wadi undulations

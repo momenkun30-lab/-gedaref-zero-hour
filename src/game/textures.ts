@@ -73,11 +73,22 @@ function hash2D(x: number, y: number, seed: number): number {
   return n - Math.floor(n);
 }
 
+let _texMaxDim = 512;
+
+export function setProceduralTextureMaxDim(maxDim: number): void {
+  _texMaxDim = Math.max(128, Math.min(1024, Math.round(maxDim)));
+}
+
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const maxSide = Math.max(w, h);
+  const scale = maxSide > _texMaxDim ? _texMaxDim / maxSide : 1;
+  const cw = Math.max(32, Math.round(w * scale));
+  const ch = Math.max(32, Math.round(h * scale));
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  c.width = cw;
+  c.height = ch;
   const ctx = c.getContext('2d')!;
+  if (scale !== 1) ctx.scale(scale, scale);
   return [c, ctx];
 }
 
@@ -355,8 +366,8 @@ export function createTexturePack(maxAnisotropy: number): ProceduralTexturePack 
     aspRCtx.translate(ox, oy);
     aspRCtx.scale(1, ry / rx);
     const org = aspRCtx.createRadialGradient(0, 0, 2, 0, 0, rx);
-    org.addColorStop(0, 'rgba(54, 54, 54, 0.86)');
-    org.addColorStop(1, 'rgba(128, 128, 128, 0)');
+    org.addColorStop(0, 'rgba(168, 168, 168, 0.42)');
+    org.addColorStop(1, 'rgba(210, 210, 210, 0)');
     aspRCtx.fillStyle = org;
     aspRCtx.beginPath();
     aspRCtx.arc(0, 0, rx, 0, Math.PI * 2);
@@ -456,8 +467,13 @@ export function createTexturePack(maxAnisotropy: number): ProceduralTexturePack 
   const runwayMap = track(finalizeTexture(rwC, { color: true, repeatX: 1, repeatY: 18, anisotropy: aniso }));
 
   // 4. Clean Poured Architectural Concrete (1024x1024 seamless PBR + Damage Variants)
-  const drawConcreteBase = (ctx: CanvasRenderingContext2D, bctx?: CanvasRenderingContext2D, rctx?: CanvasRenderingContext2D) => {
-    const W = ctx.canvas.width;
+  const drawConcreteBase = (
+    ctx: CanvasRenderingContext2D,
+    logicalW: number,
+    bctx?: CanvasRenderingContext2D,
+    rctx?: CanvasRenderingContext2D,
+  ) => {
+    const W = logicalW;
     const sc = W / 512;
     ctx.fillStyle = '#b4ab9c';
     ctx.fillRect(0, 0, W, W);
@@ -554,14 +570,14 @@ export function createTexturePack(maxAnisotropy: number): ProceduralTexturePack 
   const [conC, conCtx] = makeCanvas(1024, 1024);
   const [conBC, conBCtx] = makeCanvas(1024, 1024);
   const [conRC, conRCtx] = makeCanvas(1024, 1024);
-  drawConcreteBase(conCtx, conBCtx, conRCtx);
+  drawConcreteBase(conCtx, 1024, conBCtx, conRCtx);
   const concreteMap = track(finalizeTexture(conC, { color: true, repeatX: 1, repeatY: 1, anisotropy: aniso }));
   const concreteBump = track(finalizeTexture(conBC, { color: false, repeatX: 1, repeatY: 1, anisotropy: aniso }));
   const concreteRoughness = track(finalizeTexture(conRC, { color: false, repeatX: 1, repeatY: 1, anisotropy: aniso }));
 
   // Cracked concrete stage (for Rifle hits 1-2)
   const [ccC, ccCtx] = makeCanvas(512, 512);
-  drawConcreteBase(ccCtx);
+  drawConcreteBase(ccCtx, 512);
   ccCtx.strokeStyle = 'rgba(26, 22, 18, 0.85)';
   ccCtx.lineWidth = 4;
   for (let i = 0; i < 12; i++) {
@@ -585,7 +601,7 @@ export function createTexturePack(maxAnisotropy: number): ProceduralTexturePack 
 
   // Chipped plaster stage (Rifle hits 3-4, showing rebar hints)
   const [chC, chCtx] = makeCanvas(512, 512);
-  drawConcreteBase(chCtx);
+  drawConcreteBase(chCtx, 512);
   chCtx.fillStyle = '#332820';
   chCtx.beginPath();
   for (let i = 0; i < 16; i++) {

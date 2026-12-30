@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createVehiclePhysicsState,
   getMaxSteerAngleRad,
+  resolvePlayerAabbCollisions,
   stepVehiclePhysics,
   tryShiftGearMode,
   VEHICLE_SPECS,
@@ -165,3 +166,29 @@ test('destructible wooden crate shatters on vehicle contact without stopping veh
   assert.ok(shattered, 'expected crate-1 to shatter into shatteredPropIds');
   assert.ok(s.z < -5.5, `vehicle should smash through crate, got z=${s.z}`);
 });
+
+test('resolvePlayerAabbCollisions blocks walking through solid walls and allows sliding', () => {
+  const walls = [{ minX: -5, maxX: 5, minZ: -8, maxZ: -3, height: 6.0, kind: 'building' as const }];
+  const blocked = resolvePlayerAabbCollisions(0.2, -2.7, 0.55, walls, 0);
+  assert.equal(blocked.hit, true);
+  assert.ok(blocked.z >= -2.45 - 0.001, `expected player pushed outside +Z wall face, got z=${blocked.z}`);
+  assert.ok(Math.abs(blocked.x - 0.2) < 0.001, 'expected lateral coordinate preserved for clean sliding');
+
+  const cleared = resolvePlayerAabbCollisions(0, -5, 0.55, walls, 7.0);
+  assert.equal(cleared.hit, false, 'player standing on top of roof above wall height must not collide');
+});
+
+test('NOS boost accelerates vehicle past 130 km/h (36.1 m/s)', () => {
+  const s = createVehiclePhysicsState(0, 0, 0);
+  for (let i = 0; i < 320; i++) {
+    stepVehiclePhysics(
+      s,
+      'pickup',
+      { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03, boost: true },
+      0.03,
+      [],
+    );
+  }
+  assert.ok(s.vForward >= 36.1, `expected boost speed >= 130 km/h (36.1 m/s), got ${(s.vForward * 3.6).toFixed(1)} km/h`);
+});
+

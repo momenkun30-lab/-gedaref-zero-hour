@@ -653,6 +653,38 @@ export function renderTacticalMapCanvas(
   drawLandmarkDot(-140, 120, '#34d399', 'مسجد');
   drawLandmarkDot(340, -290, '#34d399', 'مسجد');
 
+  // Living World Landmarks: Oasis ("واحة النخيل"), Jebel ("جبل القضارف"), Wild Forest ("غابة الطلح"), Checkpoints ("ارتكاز الجيش"), Police Station ("قسم الشرطة")
+  {
+    const [ox, oy] = toPx(-2860, -135);
+    const oasisR = Math.max(4, 52 * scale);
+    ctx.fillStyle = 'rgba(45, 168, 175, 0.72)';
+    ctx.beginPath();
+    ctx.arc(ox, oy, oasisR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(134, 239, 172, 0.65)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const [fx, fy] = toPx(-2520, -860);
+    const forestR = Math.max(8, 340 * scale);
+    ctx.fillStyle = 'rgba(58, 108, 52, 0.34)';
+    ctx.beginPath();
+    ctx.arc(fx, fy, forestR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const [jx, jy] = toPx(-3040, -330);
+    const jebelR = Math.max(6, 110 * scale);
+    ctx.fillStyle = 'rgba(154, 110, 72, 0.5)';
+    ctx.beginPath();
+    ctx.arc(jx, jy, jebelR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  drawLandmarkDot(-2950, 0, '#fbbf24', 'ارتكاز الجيش');
+  drawLandmarkDot(2950, 0, '#fbbf24', 'ارتكاز الشرق');
+  drawLandmarkDot(-2860, -135, '#2dd4bf', 'واحة النخيل');
+  drawLandmarkDot(-2520, -860, '#4ade80', 'غابة الطلح');
+  drawLandmarkDot(-180, -95, '#60a5fa', 'قسم الشرطة');
+
   // 4. Curved dual-casing highways & city avenues
   drawHighways(ctx, toPx, zoomRatio, isMinimap);
 

@@ -34,7 +34,7 @@ import {
   WeaponId,
   WEAPONS,
 } from './worldLayout';
-import { createTexturePack, ProceduralTexturePack } from './textures';
+import { createTexturePack, ProceduralTexturePack, setProceduralTextureMaxDim } from './textures';
 import { SoundEngine } from './audio';
 import {
   buildAnimatedFlagpole,
@@ -82,6 +82,7 @@ import {
   DriveMode,
   GearMode,
   GroundVehicleKind,
+  resolvePlayerAabbCollisions,
   stepVehiclePhysics,
   tryShiftGearMode,
   VehicleColliderBox,
@@ -90,6 +91,8 @@ import {
 import { TireTrackSystem } from './tireTracks';
 import { DestructionSystem } from './destructible';
 import { BuildingCollisionData, buildEnterableBuilding, DoorController, ElevatorController } from './buildings';
+import { buildWorldLifeSystem, WORLD_LIFE_LANDMARKS, type WorldLifeSystem } from './worldLife';
+import { buildArmoredCockpitSystem, type ArmoredCockpitSystem } from './vehicleCockpit';
 
 export type GameMode = 'title' | 'playing' | 'paused';
 export type TraversalMode = 'foot' | 'jet' | 'vehicle' | 'parachute';
@@ -169,6 +172,15 @@ export interface HudSnapshot {
   squadCount: number;
   squadSubtitleAr: string | null;
   enemyKills: number;
+  wantedLevel: number;
+  vehicleBoost: boolean;
+  nearVehicle: boolean;
+  nearJet: boolean;
+  nearDrone: boolean;
+  radioPlaying: boolean;
+  prone: boolean;
+  loadProgress: number;
+  loadStageAr: string;
 }
 
 interface DrivableEntity {
@@ -257,8 +269,24 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function canRenderHalfFloat(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const gl = renderer.getContext();
+    if (!gl || gl.isContextLost()) return false;
+    if (renderer.capabilities.isWebGL2) {
+      return Boolean(gl.getExtension('EXT_color_buffer_float'));
+    }
+    return Boolean(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+  } catch {
+    return false;
+  }
+}
+
+let _activeReflectorPass = false;
+
 /** Final cinematic color grading pass inserted right before OutputPass */
 const ColorGradingShader = {
+  name: 'ColorGradingShader',
   uniforms: {
     tDiffuse: { value: null },
     uSaturation: { value: 1.12 },
@@ -391,6 +419,7 @@ export class AlQadarifEngine {
   private reflectorMeta: Array<{
     reflector: Reflector;
     shader: THREE.ShaderMaterial;
+    fallbackMesh: THREE.Mesh;
     worldX: number;
     worldZ: number;
     maxDistSq: number;
@@ -402,6 +431,9 @@ export class AlQadarifEngine {
     baseOpacity: number;
     kind: 'lobby' | 'puddle' | 'oil' | 'water';
   }> = [];
+  private canUseHalfFloatRT = false;
+  private contextLost = false;
+  private _reflectorCandidates: Array<{ idx: number; distSq: number }> = [];
 
   // World entities
   private buildings: BuildingCollisionData[] = [];
@@ -416,6 +448,7 @@ export class AlQadarifEngine {
   private soldiers: SoldierAiEntity[] = [];
   private supportStations: SupportStation[] = [];
   private vfx!: CombatVfxSystem;
+  private cockpit: ArmoredCockpitSystem | null = null;
   private beaconGroup!: THREE.Group;
 
   // Player state
@@ -464,7 +497,7 @@ export class AlQadarifEngine {
   private headBobPhase = 0;
   private stepAccum = 0;
   private currentFov = 68;
-  private timeOfDay: TimeOfDay = 'dusk';
+  private timeOfDay: TimeOfDay = 'day';
   private quality: GraphicsQuality;
   private elapsed = 0;
   private lastTime = 0;
@@ -504,6 +537,20 @@ export class AlQadarifEngine {
   private tankTouchTurn = 0;
   private tankTouchStrafe = 0;
   private currentFootSpeedMps = 0;
+  private prone = false;
+  private vehicleBoost = false;
+  private radioPlaying = false;
+  private wantedLevel = 0;
+  private wantedDecayTimer = 0;
+  private radioChatterTimer = 14;
+  private worldLife: WorldLifeSystem | null = null;
+  private bootCoreReady = false;
+  private backgroundChunkIdx = 0;
+  private backgroundTimerId = 0;
+  private _verifyHoldCam = false;
+  private loadProgress = 10;
+  private loadStageAr = 'تهيئة المحرك ثلاثي الأبعاد...';
+  private damageFlashTimer = 0;
 
   // Tactical Tablet, Drone & Friendly AI Squad state
   private tabletOpen = false;
@@ -562,32 +609,127 @@ export class AlQadarifEngine {
     this.quality = initialQuality;
     this.isSoftwareGl = detectSoftwareGl();
 
+    this.loadProgress = 10;
+    this.loadStageAr = 'تهيئة المحرك ثلاثي الأبعاد...';
     this.initRenderer();
-    this.initScene();
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xc99c6d);
+    this.scene.fog = new THREE.FogExp2(0xc99c6d, 0.00055);
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera = new THREE.PerspectiveCamera(68, w / h, 0.12, 9500);
+    this.scene.add(this.camera);
+    this.worldGroup = new THREE.Group();
+    this.scene.add(this.worldGroup);
     this.buildSkyAndLighting();
-    this.buildWorld();
-    this.collectVolumetricsAndSearchlights();
+    this.bindEvents();
+    this.installVerifyHook();
+    this.lastTime = performance.now();
+    this.emitSnapshot();
+    this.scheduleNextFrame();
+
+    // Yield immediately so React paints the smooth dynamic loading bar before building textures/world!
+    void this.runAsyncBoot();
+  }
+
+  private yieldSlice(ms = 0): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  private async runAsyncBoot(): Promise<void> {
+    // Slice 1: Capped procedural CanvasTextures (256px mobile / 512px desktop) + PMREM environment
+    await this.yieldSlice(0);
+    if (this.disposed) return;
+    this.loadProgress = 20;
+    this.loadStageAr = 'تجهيز الخامات الخفيفة...';
+    this.emitSnapshot();
+    await this.yieldSlice(0);
+    if (this.disposed) return;
+
+    this.initSceneAssets();
+
+    // Slice 2: Core spawn essentials only (Terrain + Highway + Friendly Base + VFX + Beacon)
+    this.loadProgress = 34;
+    this.loadStageAr = 'بناء نقطة الانطلاق...';
+    this.emitSnapshot();
+    await this.yieldSlice(0);
+    if (this.disposed) return;
+
+    this.buildWorldCore();
+
+    // Slice 3: Player rig, armored 3D cockpit, post-processing, time-of-day, quality
+    this.loadProgress = 46;
+    this.loadStageAr = 'إعداد المركبة وقمرة القيادة...';
+    this.emitSnapshot();
+    await this.yieldSlice(0);
+    if (this.disposed) return;
+
     this.buildPlayerAndWeapons();
+    this.cockpit = buildArmoredCockpitSystem(this.texPack);
+    this.camera.add(this.cockpit.root);
     this.setupPostProcessing();
     this.applyTimeOfDay(this.timeOfDay);
     this.applyQuality(this.quality);
-    this.bindEvents();
-
-    // Pre-center floating origin around initial spawn in Friendly Camp
     this.shiftFloatingOriginTo(this.playerX, this.playerZ);
 
-    if (!this.isSoftwareGl) {
-      try {
-        this.renderer.compile(this.scene, this.camera);
-      } catch {
-        // ignore shader prewarm warnings
-      }
-    }
-
-    this.lastTime = performance.now();
+    // Hit 50% -> jump cleanly to 100% so game opens IMMEDIATELY (target 2-5 seconds!)
+    this.bootCoreReady = true;
+    this.loadProgress = 100;
+    this.loadStageAr = 'جاهز للانتشار!';
     this.emitSnapshot();
-    this.installVerifyHook();
-    this.scheduleNextFrame();
+
+    // Stream distant zones asynchronously AFTER game opens so main thread never hangs!
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('verify') === '1') {
+      this.flushPendingChunks();
+    } else {
+      this.scheduleNextBackgroundChunk(40);
+    }
+  }
+
+  private scheduleNextBackgroundChunk(delayMs = 28): void {
+    if (this.disposed || this.backgroundChunkIdx >= 5) return;
+    this.backgroundTimerId = window.setTimeout(() => {
+      if (this.disposed) return;
+      this.runBackgroundChunk(this.backgroundChunkIdx++);
+      if (this.backgroundChunkIdx < 5) {
+        this.scheduleNextBackgroundChunk(28);
+      }
+    }, delayMs);
+  }
+
+  private runBackgroundChunk(idx: number): void {
+    if (!this.bootCoreReady) return;
+    if (idx === 0) {
+      this.buildMilitaryCamp('enemy');
+    } else if (idx === 1) {
+      this.buildCentralCity();
+    } else if (idx === 2) {
+      this.buildDesertNatureAndGantries();
+      const school = buildDestructibleSchool(this.worldGroup, this.destruction, this.texPack, 120, 140);
+      for (const c of school.colliders) {
+        this.vehicleColliders.push({ ...c, kind: 'building' });
+      }
+    } else if (idx === 3) {
+      this.spawnSquadAndHostiles();
+    } else if (idx === 4) {
+      this.worldLife = buildWorldLifeSystem(this.texPack);
+      this.worldGroup.add(this.worldLife.group);
+      for (const c of this.worldLife.colliders) {
+        this.vehicleColliders.push(c);
+      }
+      this.collectVolumetricsAndSearchlights();
+      this.applyTimeOfDay(this.timeOfDay);
+    }
+  }
+
+  private flushPendingChunks(): void {
+    if (this.backgroundTimerId) {
+      window.clearTimeout(this.backgroundTimerId);
+      this.backgroundTimerId = 0;
+    }
+    while (this.backgroundChunkIdx < 5) {
+      this.runBackgroundChunk(this.backgroundChunkIdx++);
+    }
   }
 
   private installVerifyHook(): void {
@@ -625,6 +767,7 @@ export class AlQadarifEngine {
         vehicles: this.vehicles.map((v) => ({ id: v.id, kind: v.kind, faction: v.faction, x: v.worldX, y: v.worldY, z: v.worldZ, yaw: v.yaw })),
         doors: this.doors.slice(0, 12).map((d) => ({ id: d.id, x: d.worldPos.x, y: d.worldPos.y, z: d.worldPos.z, isOpen: d.isOpen })),
         facilities: FACILITIES.filter((f) => f.faction === 'friendly').map((f) => ({ id: f.id, cat: f.category, x: f.x, z: f.z })),
+        worldLife: WORLD_LIFE_LANDMARKS,
       }),
       boardVehicle: (id?: string) => {
         const target = (id ? this.vehicles.find((v) => v.id === id) : this.vehicles.find((v) => v.kind === 'vehicle' && v.faction === 'friendly'));
@@ -669,6 +812,36 @@ export class AlQadarifEngine {
         if (this.traversal === 'foot') {
           this.thirdPersonAvatar.visible = v;
           this.weaponRig.visible = !v;
+        } else if (this.traversal === 'vehicle' && this.activeVehicle) {
+          this.activeVehicle.mesh.visible = true;
+          this.cockpit?.setVisible(!v && this.activeVehicle.kind !== 'tank');
+        }
+        this.emitSnapshot();
+      },
+      setCockpitView: (cockpitOn: boolean) => {
+        this.thirdPerson = !cockpitOn;
+        if (this.traversal === 'vehicle' && this.activeVehicle) {
+          this.activeVehicle.mesh.visible = !cockpitOn;
+          this.cockpit?.setVisible(cockpitOn && this.activeVehicle.kind !== 'tank');
+          if (cockpitOn && this.activeVehicle.physics) {
+            const p = this.activeVehicle.physics;
+            this.cockpit?.updateInstruments({
+              speedKmh: Math.abs(p.vForward) * 3.6,
+              rpm01: p.rpm,
+              steerAngle01: p.steerAngle / 0.62,
+              gearMode: p.gearMode,
+              autoGear: p.autoGear,
+              driveMode: p.driveMode,
+              handbrake: this.vehicleTouchHandbrake,
+              lightsOn: true,
+              radioPlaying: this.radioPlaying,
+              playerX: this.activeVehicle.worldX,
+              playerZ: this.activeVehicle.worldZ,
+              playerYaw: this.activeVehicle.yaw,
+              routePoints: this.routePoints,
+              elapsed: this.elapsed,
+            }, true);
+          }
         }
         this.emitSnapshot();
       },
@@ -692,6 +865,19 @@ export class AlQadarifEngine {
         waterCount: this.reflectorMeta.filter((m) => m.kind === 'water').length,
         fallbackVisibleCount: this.mobileReflectionFallbacks.filter((f) => f.mesh.visible).length,
       }),
+      getGlDiagnostics: () => {
+        const gl = this.renderer.getContext();
+        return {
+          contextLost: this.contextLost || gl.isContextLost(),
+          glError: gl.getError(),
+          isSoftwareGl: this.isSoftwareGl,
+          isWebGL2: this.renderer.capabilities.isWebGL2,
+          canUseHalfFloatRT: this.canUseHalfFloatRT,
+          hasComposer: Boolean(this.composer),
+          reflectorCount: this.reflectors.length,
+          activeReflectors: this.reflectorMeta.filter((m) => m.reflector.visible).length,
+        };
+      },
       stepVehicle: (gas: boolean, brake: boolean, steer: number, steps = 12) => {
         this.vehicleTouchGas = gas;
         this.vehicleTouchBrake = brake;
@@ -882,11 +1068,12 @@ export class AlQadarifEngine {
         this.renderer.render(this.scene, this.camera);
       },
       renderFrom: (camX: number, camY: number, camZ: number, lookX: number, lookY: number, lookZ: number) => {
+        this._verifyHoldCam = true;
+        this.weaponRig.visible = false;
         if (this.thirdPerson && this.soldierRig) {
           const lx = this.playerX - this.originX;
           const lz = this.playerZ - this.originZ;
           this.thirdPersonAvatar.visible = true;
-          this.weaponRig.visible = false;
           this.thirdPersonAvatar.position.set(lx, this.playerY, lz);
           this.thirdPersonAvatar.rotation.y = this.yaw;
           animateSoldierRig(this.soldierRig, {
@@ -904,6 +1091,7 @@ export class AlQadarifEngine {
         }
         this.camera.position.set(camX - this.originX, camY, camZ - this.originZ);
         this.camera.lookAt(lookX - this.originX, lookY, lookZ - this.originZ);
+        this.skyMesh.position.copy(this.camera.position);
         this.renderer.render(this.scene, this.camera);
       },
     };
@@ -924,6 +1112,7 @@ export class AlQadarifEngine {
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.canUseHalfFloatRT = canRenderHalfFloat(this.renderer);
     this.container.appendChild(this.renderer.domElement);
   }
 
@@ -933,24 +1122,15 @@ export class AlQadarifEngine {
     return Math.min(window.devicePixelRatio || 1, cap);
   }
 
-  private initScene(): void {
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xc99c6d);
-    this.scene.fog = new THREE.FogExp2(0xc99c6d, 0.00055);
-
-    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(68, w / h, 0.12, 9500);
-    this.scene.add(this.camera);
-
+  private initSceneAssets(): void {
+    // Cap CanvasTexture sizes aggressively for mobile speed (256px mobile / 512px desktop)
+    setProceduralTextureMaxDim(this.quality === 'mobile' ? 256 : 512);
     // Procedural sky-matched environment map via PMREMGenerator (metals & glass never turn black!)
     this.pmremGen = new THREE.PMREMGenerator(this.renderer);
     this.pmremGen.compileEquirectangularShader();
     this.updateEnvironmentMap(this.timeOfDay);
 
     this.texPack = createTexturePack(this.renderer.capabilities.getMaxAnisotropy());
-    this.worldGroup = new THREE.Group();
-    this.scene.add(this.worldGroup);
     this.destruction = new DestructionSystem(this.worldGroup, this.texPack);
     this.tireTracks = new TireTrackSystem(this.texPack, this.quality === 'mobile');
     this.worldGroup.add(this.tireTracks.group);
@@ -1279,9 +1459,11 @@ export class AlQadarifEngine {
     this.scene.add(this.dustPoints);
   }
 
-  private buildWorld(): void {
-    // 1. Vast 120 km² (+horizon apron) terrain mesh
-    const terrainGeo = new THREE.PlaneGeometry(16200, 9200, 120, 72);
+  private buildWorldCore(): void {
+    // 1. Fast-start 120 km² (+horizon apron) terrain mesh (lighter segments on mobile)
+    const segX = this.quality === 'mobile' ? 128 : 160;
+    const segZ = this.quality === 'mobile' ? 84 : 104;
+    const terrainGeo = new THREE.PlaneGeometry(16200, 9200, segX, segZ);
     terrainGeo.rotateX(-Math.PI / 2);
     const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < posAttr.count; i++) {
@@ -1290,11 +1472,14 @@ export class AlQadarifEngine {
       posAttr.setY(i, getGroundHeight(vx, vz));
     }
     terrainGeo.computeVertexNormals();
+    this.texPack.sandMap.repeat.set(95, 58);
+    this.texPack.sandBump.repeat.set(95, 58);
+    this.texPack.sandRoughness.repeat.set(95, 58);
     const terrainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.texPack.sandMap,
       bumpMap: this.texPack.sandBump,
-      bumpScale: 0.35,
+      bumpScale: 0.42,
       roughnessMap: this.texPack.sandRoughness,
       roughness: 0.94,
     });
@@ -1331,21 +1516,16 @@ export class AlQadarifEngine {
         uv.setY(i, uv.getY(i) * (len / 28));
       }
       const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.position.set((fx + tx) / 2, 0.08, (fz + tz) / 2);
+      mesh.position.set((fx + tx) / 2, 0.14, (fz + tz) / 2);
       mesh.rotation.y = Math.atan2(dx, dz);
       mesh.receiveShadow = true;
       this.worldGroup.add(mesh);
     }
 
-    // 3. Build BOTH 30 km² Camps (Friendly West + Enemy East) with all 6 facilities each!
+    // 3. Build immediate spawn zone ONLY (Friendly West Base); distant chunks stream asynchronously!
     this.buildMilitaryCamp('friendly');
-    this.buildMilitaryCamp('enemy');
 
-    // 4. Build Dense Central Sudanese-Inspired City (~20 km²) & Destructible School ("المدرسة")
-    this.buildCentralCity();
-    this.buildDesertNatureAndGantries();
-
-    // Initialize Combat VFX System (brass casings, dropped mags, tracers, RPG backblast, death collapse, tank turret toss, jet skid trench)
+    // Initialize Combat VFX System
     this.vfx = new CombatVfxSystem(this.worldGroup, this.texPack, {
       onShellPing: () => this.sound.playShellPing(),
       onSpawnSmoke: (wx, wy, wz, colorHex, count, speed, life) => {
@@ -1353,15 +1533,6 @@ export class AlQadarifEngine {
         this.destruction.spawnParticles(this._tmpVec3B, count, colorHex, speed, life);
       },
     });
-
-    // Destructible Sudanese Neighborhood School ("المدرسة") inside Central City!
-    const school = buildDestructibleSchool(this.worldGroup, this.destruction, this.texPack, 120, 140);
-    for (const c of school.colliders) {
-      this.vehicleColliders.push({ ...c, kind: 'building' });
-    }
-
-    // Spawn Friendly Camp AI Squad + Interactive Drone Station + Enemy Soldiers & Patrols
-    this.spawnSquadAndHostiles();
 
     // 5. GPS Navigation Beacon Pillar (shown when a map route pin is active)
     this.beaconGroup = new THREE.Group();
@@ -2313,6 +2484,16 @@ export class AlQadarifEngine {
     const upAxis = new THREE.Vector3(0, 1, 0);
 
     cityBlocks.forEach((b, i) => {
+      // Tight solid AABB collider for EVERY city building (fixes walking/driving through buildings!)
+      this.vehicleColliders.push({
+        minX: b.x - b.w * 0.5,
+        maxX: b.x + b.w * 0.5,
+        minZ: b.z - b.d * 0.5,
+        maxZ: b.z + b.d * 0.5,
+        height: b.h,
+        kind: 'building',
+      });
+
       // Main pure-stucco upper building shell
       this._tmpMatrix.makeScale(b.w, b.h, b.d);
       this._tmpMatrix.setPosition(b.x, b.h / 2, b.z);
@@ -3090,14 +3271,14 @@ export class AlQadarifEngine {
     fbMesh.rotation.order = 'YXZ';
     fbMesh.rotation.set(-Math.PI / 2, rotY, 0);
     fbMesh.position.set(opts.x, opts.y + 0.006, opts.z);
-    // Live planar Reflector runs across ALL quality presets (ultra 512 / balanced 384 / mobile 256); fallback only for software WebGL or GPU error
-    const usePlanar = !this.isSoftwareGl;
+    // Live planar Reflector runs only on real GPUs with HalfFloat render-target support (Three.js Reflector allocates HalfFloatType)
+    const usePlanar = !this.isSoftwareGl && this.canUseHalfFloatRT;
     fbMesh.visible = !usePlanar;
     this.worldGroup.add(fbMesh);
     this.mobileReflectionFallbacks.push({ mesh: fbMesh, mat: fbMat, baseOpacity: fbBaseOpacity, kind: opts.kind });
 
-    // 3. Real-time Fresnel-masked planar Reflector (dynamic size per preset, clipBias 0.003, multisample 0)
-    if (!opts.withLiveReflector) return;
+    // 3. Real-time Fresnel-masked planar Reflector (dynamic size per preset, clipBias 0.003, multisample 0, recursion-guarded)
+    if (!opts.withLiveReflector || !usePlanar) return;
     try {
       const fog = this.scene.fog as THREE.FogExp2 | null;
       const customShader = {
@@ -3117,6 +3298,7 @@ export class AlQadarifEngine {
           uSunDir: { value: this.skyUniforms.uSunDir.value.clone() },
           uFogColor: { value: fog ? fog.color.clone() : new THREE.Color(0xe2d0b0) },
           uFogDensity: { value: fog ? fog.density : 0.00038 },
+          uDirectOutput: { value: 0.0 },
         },
         vertexShader: /* glsl */ `
           uniform mat4 textureMatrix;
@@ -3145,6 +3327,7 @@ export class AlQadarifEngine {
           uniform vec3 uSunDir;
           uniform vec3 uFogColor;
           uniform float uFogDensity;
+          uniform float uDirectOutput;
           varying vec4 vProjUv;
           varying vec2 vUv;
           varying vec3 vWorldPos;
@@ -3190,8 +3373,10 @@ export class AlQadarifEngine {
             vec3 finalCol = mix(reflCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
             gl_FragColor = vec4(finalCol, alpha);
-            #include <tonemapping_fragment>
-            #include <colorspace_fragment>
+            if (uDirectOutput > 0.5) {
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }
           }
         `,
       };
@@ -3212,15 +3397,39 @@ export class AlQadarifEngine {
       rMat.polygonOffsetFactor = -2;
       rMat.polygonOffsetUnits = -2;
 
+      // Wrap onBeforeRender so NO Reflector can ever trigger sibling Reflectors recursively
+      const origOnBeforeRender = refl.onBeforeRender;
+      refl.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+        if (_activeReflectorPass || this.contextLost || renderer.getContext().isContextLost()) return;
+        _activeReflectorPass = true;
+        const hiddenSiblings: Reflector[] = [];
+        for (let i = 0; i < this.reflectors.length; i++) {
+          const sib = this.reflectors[i];
+          if (sib !== refl && sib.visible) {
+            sib.visible = false;
+            hiddenSiblings.push(sib);
+          }
+        }
+        try {
+          origOnBeforeRender.call(refl, renderer, scene, camera, geometry, material, group);
+        } finally {
+          for (let i = 0; i < hiddenSiblings.length; i++) {
+            hiddenSiblings[i].visible = true;
+          }
+          _activeReflectorPass = false;
+        }
+      };
+
       refl.rotation.order = 'YXZ';
       refl.rotation.set(-Math.PI / 2, rotY, 0);
       refl.position.set(opts.x, opts.y + 0.012, opts.z);
-      refl.visible = usePlanar;
+      refl.visible = false; // Enabled selectively in tick() (capped to nearest 2)
       this.worldGroup.add(refl);
       this.reflectors.push(refl);
       this.reflectorMeta.push({
         reflector: refl,
         shader: rMat,
+        fallbackMesh: fbMesh,
         worldX: opts.x,
         worldZ: opts.z,
         maxDistSq: (opts.maxDist ?? 360) ** 2,
@@ -3233,9 +3442,9 @@ export class AlQadarifEngine {
   }
 
   private getReflectorSize(q: GraphicsQuality): number {
-    if (q === 'ultra') return 512;
-    if (q === 'balanced') return 384;
-    return 192;
+    if (q === 'ultra') return 384;
+    if (q === 'balanced') return 256;
+    return 160;
   }
 
   private buildWaterReservoir(x: number, baseY: number, z: number, width: number, depth: number, withLiveReflector: boolean): void {
@@ -3334,7 +3543,7 @@ export class AlQadarifEngine {
   }
 
   private setupPostProcessing(): void {
-    if (this.isSoftwareGl) {
+    if (this.isSoftwareGl || this.contextLost) {
       this.composer = null;
       this.bloomPass = null;
       this.colorGradingPass = null;
@@ -3343,15 +3552,23 @@ export class AlQadarifEngine {
     try {
       const w = Math.max(1, this.container.clientWidth || window.innerWidth);
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const rtType = this.canUseHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
       const hdrTarget = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
+        type: rtType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        generateMipmaps: false,
       });
       const composer = new EffectComposer(this.renderer, hdrTarget);
       composer.addPass(new RenderPass(this.scene, this.camera));
 
-      // Selective HDR UnrealBloomPass (threshold 0.92, strength 0.42, radius 0.48)
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.42, 0.48, 0.92);
-      composer.addPass(this.bloomPass);
+      // Selective HDR UnrealBloomPass requires HalfFloatType render targets
+      if (this.canUseHalfFloatRT) {
+        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.42, 0.48, 0.92);
+        composer.addPass(this.bloomPass);
+      } else {
+        this.bloomPass = null;
+      }
 
       // Final ColorGrading ShaderPass (S-curve, cool slate-teal shadows, warm golden-amber highlights, saturation 1.12, vignette 0.22, grain 0.02)
       this.colorGradingPass = new ShaderPass(ColorGradingShader);
@@ -3364,6 +3581,12 @@ export class AlQadarifEngine {
       this.composer = null;
       this.bloomPass = null;
       this.colorGradingPass = null;
+    }
+    const directOut = this.composer ? 0.0 : 1.0;
+    for (const meta of this.reflectorMeta) {
+      if (meta.shader.uniforms.uDirectOutput) {
+        meta.shader.uniforms.uDirectOutput.value = directOut;
+      }
     }
   }
 
@@ -3515,11 +3738,11 @@ export class AlQadarifEngine {
     this.renderer.setPixelRatio(this.getTargetDpr());
     // Keep shadows, sky, lighting, PBR textures, planar water reflections & post-processing live on "جوال" (DPR capped at 1.25)
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    const usePlanar = !this.isSoftwareGl;
+    const usePlanar = !this.isSoftwareGl && this.canUseHalfFloatRT;
     const reflSize = this.getReflectorSize(q);
     this.tireTracks?.setMobileMode(q === 'mobile');
     for (const r of this.reflectors) {
-      r.visible = usePlanar;
+      r.visible = false; // Visibility is capped dynamically per frame in tick()
       try {
         r.getRenderTarget().setSize(reflSize, reflSize);
       } catch {
@@ -3574,13 +3797,33 @@ export class AlQadarifEngine {
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('contextmenu', this.handleContextMenu);
+    dom.addEventListener('webglcontextlost', this.handleContextLost, false);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     this.resizeObserver = new ResizeObserver(() => this.onResize());
     this.resizeObserver.observe(this.container);
   }
 
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.composer = null;
+    this.bloomPass = null;
+    this.colorGradingPass = null;
+  };
+
+  private handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.canUseHalfFloatRT = canRenderHalfFloat(this.renderer);
+    this.envBuiltForTod = null;
+    this.updateEnvironmentMap(this.timeOfDay);
+    this.sunLight.shadow.map = null;
+    this.setupPostProcessing();
+    this.onResize();
+  };
+
   private onResize(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
@@ -3838,6 +4081,17 @@ export class AlQadarifEngine {
     this.thirdPerson = !this.thirdPerson;
     this.thirdPersonAvatar.visible = this.thirdPerson && this.traversal === 'foot';
     this.weaponRig.visible = !this.thirdPerson && this.traversal === 'foot';
+    if (this.traversal === 'vehicle' && this.activeVehicle && this.thirdPerson) {
+      const v = this.activeVehicle;
+      const lx = v.worldX - this.originX;
+      const lz = v.worldZ - this.originZ;
+      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : 10.6;
+      const height = v.kind === 'truck' ? 5.8 : 4.6;
+      this.cockpit?.setVisible(false);
+      v.mesh.visible = true;
+      this.camera.position.set(lx + Math.sin(v.yaw) * dist, v.worldY + height, lz + Math.cos(v.yaw) * dist);
+      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + 1.85, lz - Math.cos(v.yaw) * 4.5);
+    }
     this.emitSnapshot();
   }
 
@@ -3942,11 +4196,17 @@ export class AlQadarifEngine {
     this.tankAmmo -= 1;
     this.tankCooldown = 1.65;
     this.tankRecoil = 1.0;
-    this.sound.playRpgLaunch();
-    this.trauma = Math.min(1, this.trauma + 0.65);
+    this.sound.playTankCannon();
+    this.trauma = Math.min(1, this.trauma + 0.9);
 
     const v = this.activeVehicle;
     const worldYaw = v.yaw + this.tankTurretYaw;
+    // Physical hull recoil impulse opposite barrel firing direction + squat kick
+    if (v.physics) {
+      v.physics.vx += Math.sin(worldYaw) * 2.6;
+      v.physics.vz += Math.cos(worldYaw) * 2.6;
+      v.physics.pitchVel += 0.24;
+    }
     const fwd = new THREE.Vector3(
       -Math.sin(worldYaw) * Math.cos(this.tankCannonPitch),
       Math.sin(this.tankCannonPitch),
@@ -3958,7 +4218,8 @@ export class AlQadarifEngine {
       v.worldZ + fwd.z * 6.8,
     );
     const localMuzzle = new THREE.Vector3(startW.x - this.originX, startW.y, startW.z - this.originZ);
-    this.destruction.spawnParticles(localMuzzle, 18, 0xffd27a, 14, 0.55);
+    this.destruction.spawnParticles(localMuzzle, 22, 0xffd27a, 15, 0.55);
+    this.destruction.spawnParticles(localMuzzle, 14, 0x9ca3af, 7.5, 1.35);
 
     const shellMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.16, 0.19, 1.45, 8),
@@ -4069,6 +4330,7 @@ export class AlQadarifEngine {
   }
 
   public teleportTo(worldX: number, worldZ: number, labelAr?: string): void {
+    this.flushPendingChunks();
     const clamped = clampToWorld(worldX, worldZ, 80);
     this.teleporting = true;
     this.activeElevator = null;
@@ -4144,10 +4406,12 @@ export class AlQadarifEngine {
       this.tankTouchStrafe = 0;
       if (this.traversal === 'vehicle') this.sound.playVehicleDoorSlam();
       if (this.activeVehicle) {
+        this.activeVehicle.mesh.visible = true;
         this.playerX = this.activeVehicle.worldX + Math.cos(this.activeVehicle.yaw) * 3.4;
         this.playerZ = this.activeVehicle.worldZ - Math.sin(this.activeVehicle.yaw) * 3.4;
         this.playerY = Math.max(getGroundHeight(this.playerX, this.playerZ), this.activeVehicle.worldY);
       }
+      this.cockpit?.setVisible(false);
       this.traversal = 'foot';
       this.activeVehicle = null;
       this.weaponRig.visible = !this.thirdPerson;
@@ -4222,15 +4486,17 @@ export class AlQadarifEngine {
     }
 
     // 3. Check nearby ammo crate to refill all weapons
-    for (const p of this.destruction.props) {
-      if (p.kind === 'ammoCrate' && !p.broken) {
-        if (Math.hypot(this.playerX - p.worldPos.x, this.playerZ - p.worldPos.z) < 4.5) {
-          this.magAmmo = { pistol: WEAPONS.pistol.magSize, rifle: WEAPONS.rifle.magSize, rpg: WEAPONS.rpg.magSize };
-          this.reserveAmmo = { pistol: WEAPONS.pistol.reserveMax, rifle: WEAPONS.rifle.reserveMax, rpg: WEAPONS.rpg.reserveMax };
-          this.sound.playAmmoRefill();
-          this.notify(ARABIC_LABELS.prompts.reloaded);
-          this.emitSnapshot();
-          return;
+    if (this.destruction) {
+      for (const p of this.destruction.props) {
+        if (p.kind === 'ammoCrate' && !p.broken) {
+          if (Math.hypot(this.playerX - p.worldPos.x, this.playerZ - p.worldPos.z) < 4.5) {
+            this.magAmmo = { pistol: WEAPONS.pistol.magSize, rifle: WEAPONS.rifle.magSize, rpg: WEAPONS.rpg.magSize };
+            this.reserveAmmo = { pistol: WEAPONS.pistol.reserveMax, rifle: WEAPONS.rifle.reserveMax, rpg: WEAPONS.rpg.reserveMax };
+            this.sound.playAmmoRefill();
+            this.notify(ARABIC_LABELS.prompts.reloaded);
+            this.emitSnapshot();
+            return;
+          }
         }
       }
     }
@@ -4279,7 +4545,7 @@ export class AlQadarifEngine {
   }
 
   private getContextPrompt(): string | null {
-    if (this.tabletOpen) return null;
+    if (this.tabletOpen || !this.bootCoreReady) return null;
     if (this.traversal === 'jet' || this.traversal === 'vehicle') {
       return ARABIC_LABELS.touch.exit;
     }
@@ -4290,9 +4556,11 @@ export class AlQadarifEngine {
     const veh = this.findNearestVehicle(7.5);
     if (veh && !veh.destroyed) return veh.kind === 'jet' ? ARABIC_LABELS.prompts.boardJet : ARABIC_LABELS.prompts.driveArmor;
     if (this.findNearestElevator(5.8)) return ARABIC_LABELS.prompts.callElevator;
-    for (const p of this.destruction.props) {
-      if (p.kind === 'ammoCrate' && !p.broken && Math.hypot(this.playerX - p.worldPos.x, this.playerZ - p.worldPos.z) < 4.5) {
-        return ARABIC_LABELS.prompts.refillAmmo;
+    if (this.destruction) {
+      for (const p of this.destruction.props) {
+        if (p.kind === 'ammoCrate' && !p.broken && Math.hypot(this.playerX - p.worldPos.x, this.playerZ - p.worldPos.z) < 4.5) {
+          return ARABIC_LABELS.prompts.refillAmmo;
+        }
       }
     }
     for (const d of this.doors) {
@@ -4423,8 +4691,9 @@ export class AlQadarifEngine {
       const hitPt = muzzleOrigin.clone().addScaledVector(dir, bestT);
       this.vfx.spawnTracer(muzzleOrigin, hitPt, 0xffe07d);
       this.damageVehicle(hitVeh, dmg * 0.65);
+      this.sound.playMetalRicochet();
       this._tmpVec3B.set(hitPt.x - this.originX, hitPt.y, hitPt.z - this.originZ);
-      this.destruction.spawnParticles(this._tmpVec3B, 6, 0xffd17a, 6, 0.4);
+      this.destruction.spawnParticles(this._tmpVec3B, 9, 0xfff0a0, 7.5, 0.38);
       this.hitMarkerTimer = 0.22;
     } else if (hits.length > 0) {
       const wEnd = new THREE.Vector3(hits[0].point.x + this.originX, hits[0].point.y, hits[0].point.z + this.originZ);
@@ -4458,31 +4727,39 @@ export class AlQadarifEngine {
           if (prop.contactShadow) prop.contactShadow.visible = false;
           this.destruction.spawnParticles(hit.point, 12, 0xc7efff, 5, 0.7);
         } else if (prop.kind === 'barrel' && prop.hp <= 0) {
+          this.sound.playMetalRicochet();
           prop.broken = true;
           prop.mesh.visible = false;
           if (prop.contactShadow) prop.contactShadow.visible = false;
           this.detonateAt(prop.worldPos, ARTILLERY_WALL_DAMAGE, ARTILLERY_BLAST_RADIUS);
         } else if (prop.kind === 'crate' && prop.hp <= 0) {
+          this.sound.playSandImpact();
           prop.broken = true;
           prop.mesh.visible = false;
           if (prop.contactShadow) prop.contactShadow.visible = false;
           this.destruction.spawnDebrisBurst(hit.point, 8, 7, true);
         } else {
-          this.destruction.spawnParticles(hit.point, 5, 0xffd08a, 4, 0.45);
+          if (prop.kind === 'barrel') this.sound.playMetalRicochet();
+          else this.sound.playSandImpact();
+          this.destruction.spawnParticles(hit.point, 6, prop.kind === 'barrel' ? 0xffe896 : 0xffd08a, 4.5, 0.45);
         }
       } else {
         const cell = this.destruction.cellByMesh.get(hit.object);
         if (cell) {
+          this.sound.playSandImpact();
           if (this.weaponId === 'pistol') {
             // Strict pistol rule: bullet hole + tiny plaster puff only!
             this.destruction.stampBulletHole(worldHit, normal, this.originX, this.originZ);
-            this.destruction.spawnParticles(hit.point, 3, 0xd8cbb6, 2.5, 0.35);
+            this.destruction.spawnParticles(hit.point, 4, 0xd8cbb6, 2.8, 0.38);
           } else {
             // Rifle progressively erodes sub-cells -> Cracked -> Chipped -> Breached (rebar visible)
             this.destruction.stampBulletHole(worldHit, normal, this.originX, this.originZ);
             this.destruction.applyCellDamage(cell, spec.wallDamage, hit.point, true);
             this.hitstopTimer = Math.max(this.hitstopTimer, spec.hitstopSec);
           }
+        } else {
+          this.sound.playSandImpact();
+          this.destruction.spawnParticles(hit.point, 4, 0xd8c3a5, 3.2, 0.4);
         }
       }
     }
@@ -4612,6 +4889,10 @@ export class AlQadarifEngine {
 
   private tick(): void {
     if (this.disposed) return;
+    if (this.contextLost || this.renderer.getContext().isContextLost()) {
+      this.frameId = window.setTimeout(() => this.tick(), 250);
+      return;
+    }
     const now = performance.now();
     const rawDt = Math.max(0.001, (now - this.lastTime) / 1000);
     this.lastTime = now;
@@ -4623,6 +4904,19 @@ export class AlQadarifEngine {
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       simDt = 0;
+    }
+
+    if (!this.bootCoreReady) {
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNextFrame();
+      return;
+    }
+
+    if (this._verifyHoldCam) {
+      this.skyMesh.position.copy(this.camera.position);
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNextFrame();
+      return;
     }
 
     if (this.gameMode === 'title') {
@@ -4638,17 +4932,37 @@ export class AlQadarifEngine {
     }
     for (const fm of this.flagShaders) fm.uniforms.uTime.value = this.elapsed;
     for (const v of this.volumetricShaders) v.mat.uniforms.uTime.value = this.elapsed;
-    const usePlanar = !this.isSoftwareGl;
+    const usePlanar = !this.isSoftwareGl && this.canUseHalfFloatRT;
     const camWorldX = this.camera.position.x + this.originX;
     const camWorldZ = this.camera.position.z + this.originZ;
-    for (const meta of this.reflectorMeta) {
+    const directOut = this.composer && !this.isSoftwareGl ? 0.0 : 1.0;
+    // Cap live planar reflectors to the 2 nearest visible surfaces to prevent VRAM / FBO thrashing
+    const candidates = this._reflectorCandidates;
+    candidates.length = 0;
+    for (let i = 0; i < this.reflectorMeta.length; i++) {
+      const meta = this.reflectorMeta[i];
       meta.shader.uniforms.uTime.value = this.elapsed;
+      if (meta.shader.uniforms.uDirectOutput) {
+        meta.shader.uniforms.uDirectOutput.value = directOut;
+      }
+      meta.reflector.visible = false;
+      meta.fallbackMesh.visible = true;
       if (usePlanar) {
         const dx = meta.worldX - camWorldX;
         const dz = meta.worldZ - camWorldZ;
-        meta.reflector.visible = dx * dx + dz * dz <= meta.maxDistSq;
-      } else {
-        meta.reflector.visible = false;
+        const distSq = dx * dx + dz * dz;
+        if (distSq <= meta.maxDistSq) {
+          candidates.push({ idx: i, distSq });
+        }
+      }
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.distSq - b.distSq);
+      const maxActive = this.quality === 'mobile' ? 1 : 2;
+      for (let k = 0; k < Math.min(maxActive, candidates.length); k++) {
+        const meta = this.reflectorMeta[candidates[k].idx];
+        meta.reflector.visible = true;
+        meta.fallbackMesh.visible = false;
       }
     }
     this.updateAmbientDust(dt);
@@ -4673,8 +4987,44 @@ export class AlQadarifEngine {
       this.colorGradingPass.uniforms.uThermal.value =
         this.tabletOpen && this.droneCameraActive && this.droneThermal ? 1.0 : 0.0;
     }
+    // Render 3 real-time cockpit mirrors (hiding reflectors so mirror passes never recurse into HalfFloatType FBOs!)
+    const showCockpit = Boolean(this.cockpit && this.traversal === 'vehicle' && !this.thirdPerson && this.activeVehicle && this.activeVehicle.kind !== 'tank');
+    if (this.cockpit && this.activeVehicle) {
+      if (showCockpit) {
+        this.cockpit.setVisible(true);
+        this.activeVehicle.mesh.visible = true;
+        this._tmpVec3B.set(this.activeVehicle.worldX - this.originX, this.activeVehicle.worldY, this.activeVehicle.worldZ - this.originZ);
+        this.cockpit.renderMirrors(
+          this.renderer,
+          this.scene,
+          this._tmpVec3B,
+          this.activeVehicle.yaw,
+          this.quality === 'mobile',
+          this.isSoftwareGl,
+          this.reflectors,
+        );
+        // Hide exterior chassis during main windshield pass so nothing clips interior dashboard!
+        this.activeVehicle.mesh.visible = false;
+      } else {
+        this.cockpit.setVisible(false);
+        this.activeVehicle.mesh.visible = true;
+      }
+    }
+
     if (this.composer && !this.isSoftwareGl) {
-      this.composer.render();
+      try {
+        this.composer.render();
+      } catch {
+        this.composer = null;
+        this.bloomPass = null;
+        this.colorGradingPass = null;
+        for (const meta of this.reflectorMeta) {
+          if (meta.shader.uniforms.uDirectOutput) {
+            meta.shader.uniforms.uDirectOutput.value = 1.0;
+          }
+        }
+        this.renderer.render(this.scene, this.camera);
+      }
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -4824,6 +5174,101 @@ export class AlQadarifEngine {
     this.vfx?.update(simDt);
     this.updateAiAndSupport(simDt);
 
+    // Living world tick (animals, predators, citizens, checkpoints, traffic & Police chases!)
+    if (this.wantedLevel > 0) {
+      this.wantedDecayTimer += realDt;
+      if (this.wantedDecayTimer > 28) {
+        this.wantedDecayTimer = 0;
+        this.wantedLevel = Math.max(0, this.wantedLevel - 1);
+      }
+    }
+    this.sound.updatePoliceSiren(this.wantedLevel > 0, this.elapsed);
+
+    // Continuous ambient desert wind (subtle rush on speed, muffled inside armored cockpit)
+    const windSpeedMps =
+      this.traversal === 'vehicle' && this.activeVehicle?.physics
+        ? Math.hypot(this.activeVehicle.physics.vx, this.activeVehicle.physics.vz)
+        : this.traversal === 'jet'
+          ? 42
+          : this.currentFootSpeedMps;
+    this.sound.updateDesertWind(realDt, windSpeedMps, this.traversal === 'vehicle' && !this.thirdPerson);
+
+    // Periodic tactical radio chatter near Army Checkpoints or during active combat/chase
+    this.radioChatterTimer -= realDt;
+    if (this.radioChatterTimer <= 0) {
+      const distWestCp = Math.hypot(
+        this.playerX - WORLD_LIFE_LANDMARKS.checkpointWest.x,
+        this.playerZ - WORLD_LIFE_LANDMARKS.checkpointWest.z,
+      );
+      const distEastCp = Math.hypot(
+        this.playerX - WORLD_LIFE_LANDMARKS.checkpointEast.x,
+        this.playerZ - WORLD_LIFE_LANDMARKS.checkpointEast.z,
+      );
+      const nearCp = distWestCp < 95 || distEastCp < 95;
+      if (nearCp || this.wantedLevel > 0) {
+        const lines = nearCp
+          ? [
+              'القيادة إلى الارتكاز: الطريق الرئيسي مفتوح والتفتيش مستمر.',
+              'الارتكاز الشرقي: انتبه للحركة القادمة من مدخل القضارف.',
+              'متابعة ميدانية: الدوريات جاهزة على خط القضارف السريع.',
+            ]
+          : [
+              'نداء عمليات: رصد اشتباك في القطاع، خُذ ساتراً وأبلغ!',
+              'الدعم التكتيكي: تم تحديد موقع العدو، حافظ على التشكيل.',
+            ];
+        const msg = lines[Math.floor(Math.random() * lines.length)];
+        this.squadSubtitleAr = msg;
+        this.squadSubtitleTimer = 4.4;
+        this.sound.playTacticalRadioChatter(msg);
+        this.radioChatterTimer = 26 + Math.random() * 12;
+      } else {
+        this.radioChatterTimer = 8;
+      }
+    }
+    this.worldLife?.update(
+      simDt,
+      this.elapsed,
+      this.playerX,
+      this.playerY,
+      this.playerZ,
+      this.traversal === 'vehicle',
+      this.wantedLevel,
+      {
+        onDamagePlayer: (dmg, sourceAr) => {
+          this.health = Math.max(0, this.health - dmg);
+          this.damageFlashTimer = 0.25;
+          this.trauma = Math.min(1, this.trauma + 0.35);
+          if (this.health <= 0) {
+            this.health = 100;
+            this.armor = 100;
+            this.wantedLevel = 0;
+            this.teleportTo(INITIAL_SPAWN.x, INITIAL_SPAWN.z, 'معسكر قواتك');
+          } else {
+            this.notify(`هجوم: ${sourceAr}`);
+          }
+        },
+        onPlayAnimalSound: (kind, distM) => this.sound.playAnimalSound(kind, distM),
+        onSpeak: (textAr, distM) => {
+          if (distM < 28) {
+            this.squadSubtitleAr = textAr;
+            this.squadSubtitleTimer = 4.6;
+            this.sound.speakArabic(textAr);
+          }
+        },
+        onEnemyShot: (fx, fy, fz, tx, ty, tz) => {
+          this.vfx?.spawnTracer(new THREE.Vector3(fx, fy, fz), new THREE.Vector3(tx, ty, tz), 0xf87171);
+          this.sound.playRifle();
+        },
+        onVehicleCollision: (vx, vz, intensity) => {
+          this.sound.playMetalCrash(intensity);
+          this.trauma = Math.min(1, this.trauma + intensity * 0.4);
+          this._tmpVec3B.set(vx - this.originX, 1.0, vz - this.originZ);
+          this.destruction.spawnParticles(this._tmpVec3B, 8, 0xffd26a, 8, 0.4);
+          if (this.activeVehicle) this.damageVehicle(this.activeVehicle, 6);
+        },
+      },
+    );
+
     // Detailed Image 8 Weapon viewmodel animation, multi-stage reload & muzzle flash
     const wm = this.weaponModels.get(this.weaponId);
     if (wm) {
@@ -4918,16 +5363,20 @@ export class AlQadarifEngine {
       }
     }
     if (!blockedByDoor) {
-      this.playerX = nextX;
-      this.playerZ = nextZ;
+      // Swept AABB push-out collision against ALL city buildings, rocks, walls, checkpoints & props!
+      const resolved = resolvePlayerAabbCollisions(nextX, nextZ, 0.46, this.vehicleColliders, this.playerY);
+      this.playerX = resolved.x;
+      this.playerZ = resolved.z;
     }
     const clamped = clampToWorld(this.playerX, this.playerZ, 40);
     this.playerX = clamped.x;
     this.playerZ = clamped.z;
 
     const floorY = this.queryWalkableHeight(this.playerX, this.playerZ, this.playerY);
-    if (!this.grounded || this.playerY > floorY + 0.1) {
-      this.velY -= 21.0 * dt;
+    if (!this.grounded || this.playerY > floorY + 0.08) {
+      // Realistic Earth gravity (-9.81 m/s² upward, crisper 1.85× when falling)
+      const grav = this.velY < 0 ? 18.15 : 9.81;
+      this.velY -= grav * dt;
       this.playerY += this.velY * dt;
       if (this.playerY <= floorY) {
         this.playerY = floorY;
@@ -4935,7 +5384,7 @@ export class AlQadarifEngine {
         this.grounded = true;
       }
     } else {
-      this.playerY = THREE.MathUtils.damp(this.playerY, floorY, 22, dt);
+      this.playerY = THREE.MathUtils.damp(this.playerY, floorY, 26, dt);
       this.grounded = true;
     }
 
@@ -4949,7 +5398,7 @@ export class AlQadarifEngine {
       }
     }
 
-    const eyeH = this.crouching ? 1.12 : 1.72;
+    const eyeH = this.prone ? 0.56 : this.crouching ? 1.12 : 1.72;
     const lx = this.playerX - this.originX;
     const lz = this.playerZ - this.originZ;
     const shake = this.trauma * this.trauma;
@@ -4978,11 +5427,11 @@ export class AlQadarifEngine {
 
     if (this.thirdPerson) {
       const dist = 4.8;
-      this.camera.position.set(
-        lx + Math.sin(this.yaw) * dist + sx,
-        this.playerY + eyeH + 1.2 + Math.sin(-this.pitch) * 1.4 + sy,
-        lz + Math.cos(this.yaw) * dist,
-      );
+      const camX = lx + Math.sin(this.yaw) * dist + sx;
+      const camZ = lz + Math.cos(this.yaw) * dist;
+      const camMinY = getGroundHeight(camX + this.originX, camZ + this.originZ) + 1.0;
+      const camY = Math.max(camMinY, this.playerY + eyeH + 1.2 + Math.sin(-this.pitch) * 1.4 + sy);
+      this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(lx, this.playerY + 1.4, lz);
     } else {
       this.camera.position.set(lx + sx, this.playerY + eyeH + Math.sin(this.headBobPhase) * 0.04 + sy, lz);
@@ -5101,6 +5550,7 @@ export class AlQadarifEngine {
         brake,
         steerInput,
         handbrake,
+        boost: this.vehicleBoost && !isTank,
         onAsphalt,
         elapsedTime: this.elapsed,
         strafeInput,
@@ -5244,7 +5694,7 @@ export class AlQadarifEngine {
       );
     }
 
-    // RPM-linked synthesized engine, tire screech & off-road crunch audio (50 Hz turbodiesel for MRAP, truck & tank)
+    // RPM-linked synthesized engine, turbo, tire screech, brake hiss & off-road crunch audio
     this.sound.updateVehicleAudio(
       true,
       p.rpm,
@@ -5253,6 +5703,7 @@ export class AlQadarifEngine {
       Math.hypot(p.vx, p.vz),
       !onAsphalt,
       v.kind === 'vehicle' || v.kind === 'truck' || v.kind === 'tank',
+      brake > 0.1 || handbrake,
     );
 
     this.playerX = v.worldX;
@@ -5263,44 +5714,69 @@ export class AlQadarifEngine {
     const lx = v.worldX - this.originX;
     const lz = v.worldZ - this.originZ;
     const shake = this.trauma * this.trauma;
-    const sx = (Math.random() - 0.5) * shake * 0.28;
-    const sy = (Math.random() - 0.5) * shake * 0.28;
+    const absSpeedMps = Math.abs(p.vForward);
+    // Kicking tire dust plume on high-speed desert/shoulder driving!
+    if (absSpeedMps > 9.5 && Math.random() < (onAsphalt ? 0.22 : 0.65)) {
+      this._tmpVec3B.set(rlWorldX - this.originX, v.worldY + 0.25, rlWorldZ - this.originZ);
+      this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
+      this._tmpVec3B.set(rrWorldX - this.originX, v.worldY + 0.25, rrWorldZ - this.originZ);
+      this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
+    }
 
-    // Subtle speed-scaled chase FOV expansion for kinetic driving feel
-    const targetFov = 68 + Math.min(11, Math.abs(p.vForward) * 0.34);
+    // Progressive Dynamic FOV (68° -> 90° at 130+ km/h) + subtle high-speed engine/road vibration!
+    const roadVib = Math.min(0.08, absSpeedMps * (onAsphalt ? 0.0014 : 0.0028));
+    const sx = (Math.random() - 0.5) * (shake * 0.28 + roadVib);
+    const sy = (Math.random() - 0.5) * (shake * 0.28 + roadVib);
+    const targetFov = 68 + Math.min(22, absSpeedMps * 0.56);
     if (Math.abs(this.camera.fov - targetFov) > 0.1) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
       this.camera.updateProjectionMatrix();
     }
 
     if (this.thirdPerson) {
+      this.cockpit?.setVisible(false);
+      v.mesh.visible = true;
       const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : 10.6;
       const height = v.kind === 'truck' ? 5.8 : 4.6;
       this._tmpVec3.set(lx + Math.sin(v.yaw) * dist + sx, v.worldY + height + sy, lz + Math.cos(v.yaw) * dist);
       this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-9 * dt));
       this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + 1.85, lz - Math.cos(v.yaw) * 4.5);
-    } else if (v.rig?.cockpit) {
-      // Exact unblurred First-Person MRAP Cockpit View (Panels 8 & 9: dials, steering wheel, nav monitor, radio & windshield!)
-      v.mesh.position.set(v.worldX, v.worldY, v.worldZ);
-      this.worldGroup.updateMatrixWorld(true);
-      const eyeW = v.rig.cockpit.driverEyeLocal.clone().applyMatrix4(v.rig.bodyGroup.matrixWorld);
-      const tgtW = v.rig.cockpit.lookTargetLocal.clone().applyMatrix4(v.rig.bodyGroup.matrixWorld);
-      this.camera.position.set(eyeW.x + sx * 0.25, eyeW.y + sy * 0.25, eyeW.z);
-      this.camera.lookAt(tgtW.x, tgtW.y, tgtW.z);
     } else {
-      // Hood/cockpit driver view
-      const eyeForward = v.kind === 'truck' ? 2.1 : 0.4;
-      const eyeHeight = v.kind === 'truck' ? 2.55 : v.kind === 'tank' ? 2.6 : 1.9;
+      // First-Person Armored 3D Cockpit View (matches 10506402874873908334.jpg blueprint!)
+      const eyeForward = v.kind === 'truck' ? 1.85 : 0.45;
+      const eyeHeight = v.kind === 'truck' ? 2.5 : v.kind === 'tank' ? 2.55 : 1.95;
       this.camera.position.set(
-        lx - Math.sin(v.yaw) * eyeForward + sx,
-        v.worldY + eyeHeight + p.bumpOffset + sy,
+        lx - Math.sin(v.yaw) * eyeForward + sx * 0.25,
+        v.worldY + eyeHeight + p.bumpOffset + sy * 0.25,
         lz - Math.cos(v.yaw) * eyeForward,
       );
       this.camera.lookAt(
-        lx - Math.sin(v.yaw) * 28,
-        v.worldY + eyeHeight - 0.35 + (p.pitch + pose.pitch) * 8,
-        lz - Math.cos(v.yaw) * 28,
+        lx - Math.sin(v.yaw) * 45,
+        v.worldY + eyeHeight - 0.55,
+        lz - Math.cos(v.yaw) * 45,
       );
+      if (this.cockpit && v.kind !== 'tank') {
+        const portrait = this.camera.aspect < 0.9;
+        this.cockpit.root.position.set(portrait ? -0.16 : -0.30, 0.04, portrait ? -0.60 : -0.34);
+        this.cockpit.root.scale.setScalar(portrait ? 0.56 : 0.86);
+        this.cockpit.setVisible(true);
+        this.cockpit.updateInstruments({
+          speedKmh: absSpeedMps * 3.6,
+          rpm01: p.rpm,
+          steerAngle01: p.steerAngle / 0.62,
+          gearMode: p.gearMode,
+          autoGear: p.autoGear,
+          driveMode: p.driveMode,
+          handbrake: this.vehicleTouchHandbrake,
+          lightsOn: true,
+          radioPlaying: this.radioPlaying,
+          playerX: v.worldX,
+          playerZ: v.worldZ,
+          playerYaw: v.yaw,
+          routePoints: this.routePoints,
+          elapsed: this.elapsed,
+        });
+      }
     }
   }
 
@@ -5514,7 +5990,88 @@ export class AlQadarifEngine {
       squadCount: this.soldiers.filter((s) => s.faction === 'friendly' && s.alive).length,
       squadSubtitleAr: this.squadSubtitleAr,
       enemyKills: this.enemyKills,
+      wantedLevel: this.wantedLevel,
+      vehicleBoost: this.vehicleBoost,
+      nearVehicle: this.vehicles.some((v) => v.kind !== 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 11),
+      nearJet: this.vehicles.some((v) => v.kind === 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 18),
+      nearDrone: Math.hypot(this.dronePadX - this.playerX, this.dronePadZ - this.playerZ) < 14,
+      radioPlaying: this.radioPlaying,
+      prone: this.prone,
+      loadProgress: this.loadProgress,
+      loadStageAr: this.loadStageAr,
     });
+  }
+
+  public setVehicleBoost(active: boolean): void {
+    this.vehicleBoost = active;
+  }
+
+  public toggleRadio(): void {
+    this.radioPlaying = !this.radioPlaying;
+    this.sound.playRadioBeep();
+    this.notify(this.radioPlaying ? 'راديو جدارف: يعمل' : 'راديو جدارف: متوقف');
+    this.emitSnapshot();
+  }
+
+  public toggleProne(): void {
+    this.prone = !this.prone;
+    if (this.prone) this.crouching = false;
+    this.emitSnapshot();
+  }
+
+  public openDroneFpvDirect(): void {
+    this.sound.unlock();
+    this.tabletOpen = true;
+    this.droneChoiceOpen = false;
+    this.droneCameraActive = true;
+    this.droneActive = true;
+    if (this.droneWorldY < getGroundHeight(this.droneWorldX, this.droneWorldZ) + 4) {
+      this.droneWorldY = getGroundHeight(this.droneWorldX, this.droneWorldZ) + 18;
+    }
+    this.emitSnapshot();
+  }
+
+  public boardNearestVehicleOrSteal(): void {
+    if (this.traversal === 'vehicle' || this.traversal === 'jet') {
+      this.triggerInteract();
+      return;
+    }
+    // Try military vehicles first
+    const nearestMil = this.vehicles.find(
+      (v) => v.kind !== 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 11,
+    );
+    if (nearestMil) {
+      this.triggerInteract();
+      return;
+    }
+    // Steal nearest civilian AI traffic car -> raises Wanted Level!
+    const trafficCar = this.worldLife?.findNearestStealableTraffic(this.playerX, this.playerZ, 12);
+    if (trafficCar) {
+      trafficCar.stolen = true;
+      trafficCar.group.visible = false;
+      this.wantedLevel = Math.min(5, this.wantedLevel + 1);
+      this.wantedDecayTimer = 0;
+      this.sound.playRadioBeep();
+      this.notify('بلاغ سرقة! مطاردة الشرطة نشطة');
+      this.squadSubtitleAr = 'الشرطة! أوقف المركبة فوراً ولا تحاول الهرب!';
+      this.squadSubtitleTimer = 4.5;
+      this.sound.speakArabic(this.squadSubtitleAr);
+      // Spawn player inside the closest pickup or teleport a drivable pickup here
+      const baseVeh = this.vehicles.find((v) => v.kind === 'pickup' && !v.destroyed) ?? this.vehicles.find((v) => v.kind === 'vehicle' && !v.destroyed);
+      if (baseVeh) {
+        baseVeh.worldX = trafficCar.x;
+        baseVeh.worldY = trafficCar.y;
+        baseVeh.worldZ = trafficCar.z;
+        baseVeh.yaw = trafficCar.yaw;
+        baseVeh.physics = createVehiclePhysicsState(trafficCar.x, trafficCar.z, trafficCar.yaw, '4wd');
+        this.activeVehicle = baseVeh;
+        this.traversal = 'vehicle';
+        this.thirdPerson = true;
+        this.emitSnapshot();
+      }
+      return;
+    }
+    this.notify('لا توجد مركبة قريبة');
   }
 
   // ================= Friendly Squad, Hostile Units, Tablet Support & Distinct Destruction =================
@@ -6347,6 +6904,7 @@ export class AlQadarifEngine {
     }
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    if (this.backgroundTimerId) window.clearTimeout(this.backgroundTimerId);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
@@ -6355,10 +6913,13 @@ export class AlQadarifEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost, false);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.resizeObserver?.disconnect();
     this.sound.dispose();
     this.vfx?.dispose();
-    this.destruction.dispose();
+    this.cockpit?.dispose();
+    this.destruction?.dispose();
     this.tireTracks?.dispose();
     for (const r of this.reflectors) r.dispose();
     this.reflectors.length = 0;
@@ -6367,7 +6928,7 @@ export class AlQadarifEngine {
     this.searchlightPivots.length = 0;
     this.skylightMats.length = 0;
     this.mobileReflectionFallbacks.length = 0;
-    this.texPack.dispose();
+    this.texPack?.dispose();
     this.soldierRig?.dispose();
     disposeSharedMrapTextures();
     this.envRenderTarget?.dispose();

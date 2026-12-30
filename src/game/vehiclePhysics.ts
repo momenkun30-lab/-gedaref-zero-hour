@@ -148,6 +148,7 @@ export interface VehicleControlInput {
   steerInput: number; // -1 (right) .. +1 (left) in yaw-positive-left convention
   strafeInput?: number; // -1 (right crab) .. +1 (left crab) for lateral tank maneuver ("طرف بالجنب")
   handbrake: boolean;
+  boost?: boolean;
   onAsphalt: boolean;
   slopeGrade?: number; // forward uphill positive (-0.4..+0.4)
   elapsedTime: number;
@@ -263,15 +264,16 @@ export function stepVehiclePhysics(
   const steerResp = Math.abs(targetSteer) < Math.abs(state.steerAngle) ? 14 : 9.5;
   state.steerAngle += (targetSteer - state.steerAngle) * (1 - Math.exp(-steerResp * dt));
 
-  // 3. Drive mode tuning (distinct RWD vs 4WD feel!)
+  // 3. Drive mode tuning (distinct RWD vs 4WD feel!) + optional NOS/turbo boost
   const is4wd = state.driveMode === '4wd';
-  const topSpeedAsphalt = spec.maxSpeedAsphaltMps * (is4wd ? 1.0 : 1.12); // RWD +12% top speed
-  const topSpeedOffroad = spec.maxSpeedAsphaltMps * (is4wd ? 0.88 : 0.64); // 4WD much stronger off-road
+  const boostMul = input.boost ? 1.24 : 1.0;
+  const topSpeedAsphalt = spec.maxSpeedAsphaltMps * (is4wd ? 1.0 : 1.12) * boostMul; // RWD +12% top speed, hits 130+ km/h cleanly
+  const topSpeedOffroad = spec.maxSpeedAsphaltMps * (is4wd ? 0.88 : 0.64) * boostMul; // 4WD much stronger off-road
   const maxFwdSpeed = offRoad ? topSpeedOffroad : topSpeedAsphalt;
-  const tractionMul = offRoad ? (is4wd ? 1.45 : 0.86) : is4wd ? 1.02 : 1.08; // 4WD +45% off-road traction
+  const tractionMul = (offRoad ? (is4wd ? 1.45 : 0.86) : is4wd ? 1.02 : 1.08) * (input.boost ? 1.42 : 1.0);
   const rollingDrag = offRoad ? (is4wd ? 1.35 : 1.85) : is4wd ? 0.52 : 0.42;
 
-  const gas = Math.max(0, Math.min(1, input.gas));
+  const gas = input.boost ? 1.0 : Math.max(0, Math.min(1, input.gas));
   const brake = Math.max(0, Math.min(1, input.brake));
   const prevSpeed = vFwd;
 
@@ -546,4 +548,59 @@ export function stepVehiclePhysics(
   state.bumpOffset =
     Math.sin(input.elapsedTime * 19.3 + state.x * 0.45) * bumpAmp +
     Math.cos(input.elapsedTime * 27.1 + state.z * 0.37) * bumpAmp * 0.55;
+}
+
+/**
+ * Pure swept circle-vs-AABB push-out collision solver for on-foot player physics.
+ * Prevents walking through buildings, walls, rocks, checkpoints, or vehicles while sliding smoothly along walls.
+ */
+export function resolvePlayerAabbCollisions(
+  x: number,
+  z: number,
+  radius: number,
+  colliders: VehicleColliderBox[],
+  playerY = 0,
+): { x: number; z: number; hit: boolean } {
+  let outX = x;
+  let outZ = z;
+  let hit = false;
+  const r2 = radius * radius;
+
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    if (b.kind === 'curb') continue;
+    const obsH = b.height ?? 3.0;
+    if (obsH <= 0.55 || playerY >= obsH - 0.1) continue;
+
+    // Fast rejection
+    if (outX + radius < b.minX || outX - radius > b.maxX || outZ + radius < b.minZ || outZ - radius > b.maxZ) {
+      continue;
+    }
+    const cx = Math.max(b.minX, Math.min(outX, b.maxX));
+    const cz = Math.max(b.minZ, Math.min(outZ, b.maxZ));
+    const dx = outX - cx;
+    const dz = outZ - cz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= r2) continue;
+
+    hit = true;
+    if (d2 > 1e-6) {
+      const d = Math.sqrt(d2);
+      const push = radius - d + 0.004;
+      outX += (dx / d) * push;
+      outZ += (dz / d) * push;
+    } else {
+      // Inside AABB: eject via nearest wall face
+      const dl = Math.abs(outX - b.minX);
+      const dr = Math.abs(b.maxX - outX);
+      const df = Math.abs(outZ - b.minZ);
+      const db = Math.abs(b.maxZ - outZ);
+      const m = Math.min(dl, dr, df, db);
+      if (m === dl) outX = b.minX - radius - 0.005;
+      else if (m === dr) outX = b.maxX + radius + 0.005;
+      else if (m === df) outZ = b.minZ - radius - 0.005;
+      else outZ = b.maxZ + radius + 0.005;
+    }
+  }
+  return { x: outX, z: outZ, hit };
 }

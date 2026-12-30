@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause } from 'lucide-react';
+import { Volume2, VolumeX, Pause, BatteryCharging, Settings } from 'lucide-react';
 import { AlQadarifEngine, HudSnapshot } from './game/engine';
 import {
   ARABIC_LABELS,
   formatDistanceArabic,
   formatEtaArabic,
-  getCardinalArabic,
   GraphicsQuality,
   INITIAL_SPAWN,
   TimeOfDay,
@@ -19,6 +18,10 @@ import { VehicleHud } from './components/VehicleHud';
 import { TankHud } from './components/TankHud';
 import { StrikeTabletOverlay } from './components/StrikeTabletOverlay';
 import { SquadCommandMenu } from './components/SquadCommandMenu';
+import { LoadingScreen } from './components/LoadingScreen';
+import { SpeedLinesOverlay } from './components/SpeedLinesOverlay';
+import { ControlsEditor } from './components/ControlsEditor';
+import { type ControlsLayoutMap, loadControlsLayout, saveControlsLayout } from './game/controlsLayout';
 
 const DEFAULT_SNAPSHOT: HudSnapshot = {
   gameMode: 'title',
@@ -50,7 +53,7 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   nearElevatorId: null,
   teleporting: false,
   muted: false,
-  timeOfDay: 'dusk',
+  timeOfDay: 'day',
   quality: 'balanced',
   vehicleGearMode: 'D',
   vehicleAutoGear: 1,
@@ -87,6 +90,15 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   squadCount: 5,
   squadSubtitleAr: null,
   enemyKills: 0,
+  wantedLevel: 0,
+  vehicleBoost: false,
+  nearVehicle: false,
+  nearJet: false,
+  nearDrone: false,
+  radioPlaying: false,
+  prone: false,
+  loadProgress: 10,
+  loadStageAr: 'تهيئة المحرك...',
 };
 
 function detectDefaultQuality(): GraphicsQuality {
@@ -110,7 +122,13 @@ export default function App() {
     quality: detectDefaultQuality(),
   }));
   const [mapOpen, setMapOpen] = useState(false);
+  const [controlsEditorOpen, setControlsEditorOpen] = useState(false);
+  const [customLayout, setCustomLayout] = useState<ControlsLayoutMap>(() => loadControlsLayout());
   const [isTouchViewport, setIsTouchViewport] = useState<boolean>(() => detectTouchOrMobile());
+  const [showLoader, setShowLoader] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('autostart') !== '1';
+  });
 
   useEffect(() => {
     const el = mountRef.current;
@@ -141,7 +159,7 @@ export default function App() {
 
   const showTouchControls = isTouchViewport || snap.quality === 'mobile';
   const weapon = WEAPONS[snap.weaponId];
-  const cardinalAr = getCardinalArabic(snap.yaw);
+  const headingDeg = Math.round((((-snap.yaw * 180) / Math.PI) % 360 + 360) % 360);
 
   return (
     <div dir="rtl" className="relative h-screen w-screen overflow-hidden bg-[#14100c] text-[#f5efe6]">
@@ -155,6 +173,17 @@ export default function App() {
             ? { filter: 'grayscale(1) sepia(0.32) contrast(1.42) brightness(1.06)' }
             : undefined
         }
+      />
+
+      {/* High-speed peripheral radial motion lines (> 65 km/h) */}
+      <SpeedLinesOverlay speedKmh={snap.speedKmh} active={snap.gameMode === 'playing' && snap.traversal === 'vehicle'} />
+
+      {/* Reference-matched golden-hour Loading Screen (0% -> 100%) */}
+      <LoadingScreen
+        visible={showLoader}
+        progress={snap.loadProgress}
+        stageAr={snap.loadStageAr}
+        onComplete={() => setShowLoader(false)}
       />
 
       {/* ================= TITLE SCREEN (Live Sweeping 3D Camera Behind) ================= */}
@@ -226,84 +255,36 @@ export default function App() {
       {snap.gameMode === 'playing' && !snap.droneCameraActive && (
         <>
           <div className="pointer-events-none fixed inset-0 z-20">
-            {/* Top-Right Pinned Hybrid Minimap (remains top-right even under RTL) */}
+            {/* Top-Left Circular Radar Minimap (matches BOTH On-Foot PUBG & Driving CPM references) */}
             <Minimap
               playerX={snap.x}
               playerZ={snap.z}
               yaw={snap.yaw}
               health={snap.health}
               armor={snap.armor}
+              speedKmh={snap.speedKmh}
+              isDriving={snap.traversal === 'vehicle'}
+              wantedLevel={snap.wantedLevel}
               routePoints={snap.routePoints}
               onOpenFullMap={() => setMapOpen(true)}
             />
 
-            {/* Top-Left Utility Buttons + Graphics Quick Switch (+ mobile weapon pill on wide/sm+ touch) */}
-            <div className="pointer-events-auto fixed left-3 top-3 flex flex-col items-start gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.togglePause();
-                  }}
-                  aria-label={ARABIC_LABELS.pause}
-                  className="tactical-button flex h-9 w-9 items-center justify-center rounded-lg text-[#f5d287]"
-                >
-                  <Pause className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.toggleMute();
-                  }}
-                  aria-label="الصوت"
-                  className="tactical-button flex h-9 w-9 items-center justify-center rounded-lg text-[#f5efe6]"
-                >
-                  {snap.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                </button>
-                <div className="tactical-panel hidden items-center gap-0.5 rounded-lg p-0.5 sm:flex">
-                  {(['ultra', 'balanced', 'mobile'] as GraphicsQuality[]).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      tabIndex={-1}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        engineRef.current?.applyQuality(q);
-                      }}
-                      className={`rounded-md px-2 py-1 text-[11px] font-bold ${
-                        snap.quality === q ? 'bg-[#22c5a6] text-[#091a17]' : 'text-[#ddd1bd]'
-                      }`}
-                    >
-                      {ARABIC_LABELS.quality[q]}
-                    </button>
-                  ))}
-                </div>
+            {/* Top-Center PUBG-Style Compass Degree Strip + Arabic Region Label (hidden while driving so VehicleHud tutorial pill stays clean) */}
+            {snap.traversal !== 'vehicle' && (
+            <div className="hud-stroke fixed left-1/2 top-2.5 flex -translate-x-1/2 flex-col items-center gap-0.5">
+              <div
+                dir="ltr"
+                className="flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/35 px-3 py-0.5 text-[11px] font-bold tracking-wider text-white/95 tabular-nums sm:gap-3 sm:text-xs"
+              >
+                <span className="opacity-55">{(headingDeg + 330) % 360}</span>
+                <span className="opacity-75">N</span>
+                <span className="rounded bg-amber-400/25 px-1.5 font-black text-amber-200">{headingDeg}°</span>
+                <span className="opacity-75">E</span>
+                <span className="opacity-55">{(headingDeg + 30) % 360}</span>
               </div>
-              {showTouchControls && (
-                <div className="tactical-panel pointer-events-none hidden items-center gap-2 rounded-lg px-2.5 py-1 text-xs tabular-nums sm:flex">
-                  <span className="font-black text-[#fff5e2]">{weapon.nameAr}</span>
-                  <span className="font-black text-[#f5d287]">
-                    {snap.reloading ? '...' : snap.magAmmo}
-                    <span className="text-[10px] font-bold text-[#b8aa92]">/{snap.reserveAmmo}</span>
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Top-Center Compass & Current Region (hidden on mobile during vehicle driving to clear vehicle top bar) */}
-            <div className={`hud-stroke fixed left-3 top-14 flex max-w-[205px] flex-col items-end gap-0.5 sm:left-1/2 sm:top-3 sm:max-w-none sm:-translate-x-1/2 sm:items-center ${snap.traversal === 'vehicle' ? 'hidden sm:hidden' : ''}`}>
-              <div className="flex items-center gap-2.5 text-sm font-black text-[#f5d287] tabular-nums sm:gap-3">
-                <span>{ARABIC_LABELS.compass.e}</span>
-                <span className="rounded bg-black/55 px-2.5 py-0.5 text-base text-[#fff5e2]">{cardinalAr}</span>
-                <span>{ARABIC_LABELS.compass.w}</span>
-              </div>
-              <div className="text-xs font-bold text-[#efe4d0]">{snap.regionAr}</div>
+              <div className="text-xs font-black text-[#fff5e2] sm:text-sm">{snap.regionAr}</div>
               {snap.routeTarget && (
-                <div className="pointer-events-auto mt-1 flex flex-wrap items-center gap-1.5 rounded-lg bg-black/65 px-2.5 py-1 text-[11px] font-bold text-[#38bdf8] tabular-nums sm:flex-nowrap sm:gap-2">
+                <div className="pointer-events-auto mt-0.5 flex flex-wrap items-center gap-1.5 rounded-lg bg-black/65 px-2.5 py-0.5 text-[11px] font-bold text-[#38bdf8] tabular-nums">
                   <span>{snap.routeTarget.labelAr}</span>
                   <span>·</span>
                   <span>{formatDistanceArabic(snap.routeDistanceM)}</span>
@@ -318,16 +299,68 @@ export default function App() {
                   </button>
                 </div>
               )}
-              {showTouchControls && (
-                <div className="tactical-panel mt-1 flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs tabular-nums sm:hidden">
-                  <span className="font-black text-[#fff5e2]">{weapon.nameAr}</span>
-                  <span className="font-black text-[#f5d287]">
-                    {snap.reloading ? '...' : snap.magAmmo}
-                    <span className="text-[10px] font-bold text-[#b8aa92]">/{snap.reserveAmmo}</span>
-                  </span>
-                </div>
-              )}
             </div>
+            )}
+
+            {/* Top-Right PUBG Reference Utility & Weapon/Battery Cards (hidden while driving — VehicleHud renders top-right icons) */}
+            {snap.traversal !== 'vehicle' && (
+              <div dir="ltr" className="pointer-events-auto fixed right-3 top-2.5 flex flex-col items-end gap-1.5 sm:right-4">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.toggleMute();
+                    }}
+                    aria-label="الصوت"
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/35 bg-slate-950/55 text-white"
+                  >
+                    {snap.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.togglePause();
+                    }}
+                    aria-label="الإعدادات"
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/35 bg-slate-950/55 text-white"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.togglePause();
+                    }}
+                    aria-label={ARABIC_LABELS.pause}
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/35 bg-slate-950/55 text-white"
+                  >
+                    <Pause className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Active Weapon Card + Glowing Green Drone Battery */}
+                <div className="flex items-center gap-1.5 rounded-lg border border-white/35 bg-slate-950/58 px-2.5 py-1 text-white shadow tabular-nums">
+                  <span className="text-xs font-black text-amber-200">{weapon.nameAr}</span>
+                  <span className="text-sm font-black">
+                    {snap.reloading ? '...' : snap.magAmmo}
+                    <span className="text-[10px] font-bold text-white/65">/{snap.reserveAmmo}</span>
+                  </span>
+                  <BatteryCharging className="h-4 w-4 text-emerald-400" />
+                </div>
+                <div className="h-1.5 w-28 overflow-hidden rounded-full bg-black/60">
+                  <div
+                    className="h-full bg-white"
+                    style={{ width: `${Math.max(0, Math.min(100, (snap.magAmmo / Math.max(1, WEAPONS[snap.weaponId].magSize)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Center Tactical Crosshair + Hit Marker */}
             {snap.traversal === 'foot' && !snap.tabletOpen && (
@@ -421,74 +454,55 @@ export default function App() {
               </div>
             )}
 
-            {/* Desktop Bottom-Left Weapon & Ammo Cluster (hidden on touch controls and inside vehicle) */}
+            {/* Minimal Desktop Weapon Slot Switcher (ammo & weapon name live in top-right; health/armor live under top-left radar) */}
             {!showTouchControls && snap.traversal !== 'vehicle' && (
-              <div className="tactical-panel pointer-events-auto fixed bottom-4 left-4 flex flex-col gap-2 rounded-xl p-3">
-                <div className="flex items-baseline justify-between gap-5 tabular-nums">
-                  <span className="text-lg font-black text-[#fff5e2]">{weapon.nameAr}</span>
-                  <span className="text-2xl font-black text-[#f5d287]">
-                    {snap.reloading ? '...' : snap.magAmmo}
-                    <span className="text-sm font-bold text-[#b8aa92]"> / {snap.reserveAmmo}</span>
-                  </span>
-                </div>
-                <div className="flex gap-1">
-                  {WEAPON_ORDER.map((wid, i) => (
-                    <button
-                      key={wid}
-                      type="button"
-                      tabIndex={-1}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        engineRef.current?.switchWeapon(wid);
-                      }}
-                      className={`rounded-md px-2.5 py-1 text-xs font-bold ${
-                        snap.weaponId === wid ? 'bg-[#e5b869] text-[#14100c]' : 'bg-white/10 text-[#e0d3be]'
-                      }`}
-                    >
-                      {i + 1} · {WEAPONS[wid].nameAr}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Desktop Bottom-Right Health & Armor Readouts (hidden on touch controls and inside vehicle) */}
-            {!showTouchControls && snap.traversal !== 'vehicle' && (
-              <div className="tactical-panel fixed bottom-4 right-4 flex min-w-[180px] flex-col gap-1.5 rounded-xl p-3 tabular-nums">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-[#5eead4]">{ARABIC_LABELS.hud.health}</span>
-                  <span className="text-base font-black">{Math.round(snap.health)}</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded bg-black/70">
-                  <div className="h-full bg-[#22c5a6]" style={{ width: `${snap.health}%` }} />
-                </div>
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-[#7dd3fc]">{ARABIC_LABELS.hud.armor}</span>
-                  <span className="text-base font-black">{Math.round(snap.armor)}</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded bg-black/70">
-                  <div className="h-full bg-[#38bdf8]" style={{ width: `${snap.armor}%` }} />
-                </div>
+              <div className="pointer-events-auto fixed bottom-4 left-4 flex gap-1.5 rounded-xl border border-white/20 bg-slate-950/55 p-1.5 shadow-lg">
+                {WEAPON_ORDER.map((wid, i) => (
+                  <button
+                    key={wid}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.switchWeapon(wid);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                      snap.weaponId === wid ? 'bg-[#e5b869] text-[#14100c]' : 'bg-white/10 text-[#e0d3be] hover:bg-white/20'
+                    }`}
+                  >
+                    {i + 1} · {WEAPONS[wid].nameAr}
+                  </button>
+                ))}
               </div>
             )}
           </div>
 
-          {/* Mobile Touch Controls (always displayed on touch/mobile viewports or "جوال" preset, hidden when driving vehicle) */}
+          {/* Mobile / Touch Icon Controls (PUBG Mobile Reference Layout) */}
           <TouchControls
             visible={showTouchControls && snap.traversal !== 'vehicle'}
             traversal={snap.traversal}
             nearElevator={Boolean(snap.nearElevatorId)}
+            nearVehicle={snap.nearVehicle}
+            nearJet={snap.nearJet}
+            nearDrone={snap.nearDrone}
+            weaponId={snap.weaponId}
+            prone={snap.prone}
             onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
             onLook={(dx, dy) => engineRef.current?.applyLookDelta(dx, dy)}
             onFireChange={(f) => engineRef.current?.setTouchFire(f)}
             onAdsToggle={() => engineRef.current?.setAds(!snap.ads)}
             onReload={() => engineRef.current?.startReload()}
-            onSwitchWeapon={() => engineRef.current?.cycleWeapon()}
+            onSwitchWeapon={(wid) => {
+              if (wid) engineRef.current?.switchWeapon(wid);
+              else engineRef.current?.cycleWeapon();
+            }}
             onJump={() => engineRef.current?.touchJump()}
             onCrouch={() => engineRef.current?.touchCrouch()}
-            onInteract={() => engineRef.current?.triggerInteract()}
+            onProne={() => engineRef.current?.toggleProne()}
+            onInteract={() => engineRef.current?.boardNearestVehicleOrSteal()}
             onOpenElevator={() => engineRef.current?.openElevatorPanel()}
             onBoardJet={() => engineRef.current?.touchBoardJet()}
+            onOpenDrone={() => engineRef.current?.openDroneFpvDirect()}
             onTogglePerspective={() => engineRef.current?.togglePerspective()}
             onThrottle={(d) => engineRef.current?.touchThrottle(d)}
             onMissile={() => engineRef.current?.fireJetMissile()}
@@ -520,16 +534,26 @@ export default function App() {
               gasActive={snap.vehicleGas}
               brakeActive={snap.vehicleBrake}
               handbrakeActive={snap.vehicleHandbrake}
+              boostActive={snap.vehicleBoost}
+              radioPlaying={snap.radioPlaying}
               vehicleKind={snap.vehicleKind}
               onAsphalt={snap.vehicleOnAsphalt}
               thirdPerson={snap.thirdPerson}
+              playerX={snap.x}
+              playerZ={snap.z}
+              playerYaw={snap.yaw}
+              routePoints={snap.routePoints}
+              customLayout={customLayout}
               onSteer={(v) => engineRef.current?.setVehicleSteer(v)}
               onPedals={(g, b) => engineRef.current?.setVehiclePedals(g, b)}
               onHandbrake={(h) => engineRef.current?.setVehicleHandbrake(h)}
+              onBoost={(b) => engineRef.current?.setVehicleBoost(b)}
               onSetGear={(g) => engineRef.current?.setVehicleGear(g)}
               onToggleDriveMode={() => engineRef.current?.toggleVehicleDriveMode()}
               onHorn={(h) => engineRef.current?.setVehicleHorn(h)}
               onToggleCamera={() => engineRef.current?.togglePerspective()}
+              onToggleRadio={() => engineRef.current?.toggleRadio()}
+              onPause={() => engineRef.current?.togglePause()}
               onExit={() => engineRef.current?.triggerInteract()}
             />
           )}
@@ -686,10 +710,30 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                data-testid="open-controls-editor-btn"
+                onClick={() => setControlsEditorOpen(true)}
+                className="w-full rounded-lg border border-[#f5d287]/45 bg-white/10 py-2 text-xs font-black text-[#f5d287] hover:bg-white/20"
+              >
+                تخصيص الأزرار
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* ================= CUSTOMIZE CONTROLS DRAG-AND-DROP EDITOR ================= */}
+      <ControlsEditor
+        open={controlsEditorOpen}
+        initialLayout={customLayout}
+        onSave={(next) => {
+          setCustomLayout(next);
+          saveControlsLayout(next);
+          setControlsEditorOpen(false);
+        }}
+        onClose={() => setControlsEditorOpen(false)}
+      />
 
       {/* ================= FAST TRAVEL TRANSITION OVERLAY ================= */}
       {snap.teleporting && (

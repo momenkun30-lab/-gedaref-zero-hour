@@ -73,8 +73,8 @@ export const TankHud: React.FC<TankHudProps> = ({
         aria-label="تدوير البرج"
       />
 
-      {/* Top quick bar */}
-      <div className="pointer-events-auto absolute top-14 left-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-400/30 bg-slate-950/82 px-2.5 py-1.5 text-[11px] font-bold text-slate-100 shadow-lg sm:top-3 sm:left-1/2 sm:-translate-x-1/2 sm:text-xs">
+      {/* Top quick bar — guaranteed gap clear of top-left minimap on all mobile widths */}
+      <div className="pointer-events-auto absolute top-2.5 right-2.5 left-[128px] flex flex-wrap items-center justify-center gap-1 rounded-xl border border-amber-400/30 bg-slate-950/82 px-2 py-1 text-[10px] font-bold text-slate-100 shadow-lg sm:top-3 sm:right-auto sm:left-1/2 sm:max-w-none sm:-translate-x-1/2 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs">
         <span className="text-amber-300">دبابة قتال</span>
         <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">{onAsphalt ? 'أسفلت' : 'صحراء'}</span>
         <span className="font-mono text-emerald-300">{Math.round(speedKmh)} كم/س</span>
