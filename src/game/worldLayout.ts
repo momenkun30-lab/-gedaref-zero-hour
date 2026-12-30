@@ -6,7 +6,7 @@
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 export type GraphicsQuality = 'ultra' | 'balanced' | 'mobile';
-export type WeaponId = 'pistol' | 'rifle' | 'rpg';
+export type WeaponId = 'fists' | 'pistol' | 'rifle' | 'rpg';
 export type Faction = 'friendly' | 'enemy' | 'neutral';
 export type FacilityCategory =
   | 'hq'
@@ -250,6 +250,25 @@ export const MAP_FILTERS: Array<{ id: MapFilterId; labelAr: string }> = [
 ];
 
 export const WEAPONS: Record<WeaponId, WeaponSpec> = {
+  fists: {
+    id: 'fists',
+    nameAr: 'قبضة',
+    roleAr: 'اشتباك يدوي · بدون سلاح',
+    wallDamage: 6,
+    blastRadius: 0,
+    fireRate: 2.3,
+    magSize: 0,
+    reserveMax: 0,
+    reloadTime: 0,
+    spreadRad: 0,
+    recoilPitch: 0.012,
+    recoilYaw: 0.008,
+    range: 3.6,
+    auto: false,
+    debrisCount: 0,
+    hitstopSec: 0.025,
+    cameraShake: 0.14,
+  },
   pistol: {
     id: 'pistol',
     nameAr: 'مسدس',
@@ -309,7 +328,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   },
 };
 
-export const WEAPON_ORDER: WeaponId[] = ['pistol', 'rifle', 'rpg'];
+export const WEAPON_ORDER: WeaponId[] = ['fists', 'pistol', 'rifle', 'rpg'];
 
 export const CAMP_SIGNS_AR = [
   'مقر القيادة',

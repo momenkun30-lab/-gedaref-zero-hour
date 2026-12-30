@@ -192,3 +192,13 @@ test('NOS boost accelerates vehicle past 130 km/h (36.1 m/s)', () => {
   assert.ok(s.vForward >= 36.1, `expected boost speed >= 130 km/h (36.1 m/s), got ${(s.vForward * 3.6).toFixed(1)} km/h`);
 });
 
+test('tactical desert dirt bike accelerates faster and reaches higher top speed than armored MRAP', () => {
+  const bike = createVehiclePhysicsState(0, 0, 0);
+  const mrap = createVehiclePhysicsState(0, 0, 0);
+  for (let i = 0; i < 60; i++) {
+    stepVehiclePhysics(bike, 'bike', { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: false, elapsedTime: i * 0.03 }, 0.03, []);
+    stepVehiclePhysics(mrap, 'vehicle', { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: false, elapsedTime: i * 0.03 }, 0.03, []);
+  }
+  assert.ok(bike.vForward > mrap.vForward, `expected bike (${bike.vForward.toFixed(1)}) > MRAP (${mrap.vForward.toFixed(1)})`);
+  assert.ok(VEHICLE_SPECS.bike.maxSpeedAsphaltMps > VEHICLE_SPECS.vehicle.maxSpeedAsphaltMps);
+});

@@ -159,6 +159,15 @@ export interface WorldLifeSystem {
     },
   ) => void;
   alertNearbyCitizens: (x: number, z: number, radius: number) => void;
+  attackCivilianAlongRay: (
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    maxDist: number,
+  ) => { hit: boolean; hitX: number; hitY: number; hitZ: number; isShepherd: boolean } | null;
   findNearestStealableTraffic: (x: number, z: number, maxDist: number) => TrafficEntity | null;
 }
 
@@ -282,15 +291,148 @@ function createChevronBarrierTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createBedouinTentTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  // Base dark weathered camel-wool / goat-hair fabric
+  ctx.fillStyle = '#4a3829';
+  ctx.fillRect(0, 0, 512, 512);
+  // Traditional horizontal woven stripes (warm sand, deep terracotta, charcoal)
+  const bands: Array<[number, number, string]> = [
+    [0, 58, '#3b2c20'],
+    [58, 22, '#9c7e56'],
+    [80, 14, '#7a2e22'],
+    [94, 18, '#b7986c'],
+    [112, 68, '#4e3b2b'],
+    [180, 20, '#8d704c'],
+    [200, 12, '#2d231b'],
+    [212, 16, '#9f825b'],
+    [228, 84, '#473527'],
+    [312, 24, '#a6885f'],
+    [336, 16, '#7d2f23'],
+    [352, 22, '#b99c72'],
+    [374, 70, '#443326'],
+    [444, 68, '#35271d'],
+  ];
+  for (const [y, h, col] of bands) {
+    ctx.fillStyle = col;
+    ctx.fillRect(0, y, 512, h);
+  }
+  // Geometric diamond weave accents along sand stripes
+  ctx.fillStyle = 'rgba(58,34,22,0.55)';
+  for (const yRow of [69, 103, 190, 324, 363]) {
+    for (let x = 8; x < 512; x += 28) {
+      ctx.beginPath();
+      ctx.moveTo(x, yRow - 6);
+      ctx.lineTo(x + 8, yRow);
+      ctx.lineTo(x, yRow + 6);
+      ctx.lineTo(x - 8, yRow);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // Subtle cross-hatch fabric weave & sun-bleached desert dust
+  for (let y = 0; y < 512; y += 4) {
+    ctx.fillStyle = y % 8 === 0 ? 'rgba(255,235,205,0.05)' : 'rgba(20,14,10,0.07)';
+    ctx.fillRect(0, y, 512, 2);
+  }
+  for (let x = 0; x < 512; x += 6) {
+    ctx.fillStyle = 'rgba(255,235,205,0.04)';
+    ctx.fillRect(x, 0, 2, 512);
+  }
+  // Seam stitch lines
+  ctx.strokeStyle = 'rgba(218,195,155,0.28)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 6]);
+  for (const sx of [128, 256, 384]) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, 512);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  // Bottom desert dust gradient
+  const dust = ctx.createLinearGradient(0, 360, 0, 512);
+  dust.addColorStop(0, 'rgba(196,168,124,0)');
+  dust.addColorStop(1, 'rgba(196,168,124,0.38)');
+  ctx.fillStyle = dust;
+  ctx.fillRect(0, 360, 512, 152);
+
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  // Matching fabric weave bump map
+  const bc = document.createElement('canvas');
+  bc.width = 256;
+  bc.height = 256;
+  const bctx = bc.getContext('2d')!;
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 3) {
+    bctx.fillStyle = y % 6 === 0 ? '#a8a8a8' : '#585858';
+    bctx.fillRect(0, y, 256, 1.5);
+  }
+  for (let x = 0; x < 256; x += 4) {
+    bctx.fillStyle = 'rgba(210,210,210,0.35)';
+    bctx.fillRect(x, 0, 1.5, 256);
+  }
+  const bumpMap = new THREE.CanvasTexture(bc);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, bumpMap };
+}
+
+function createBedouinRugTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 160;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#8c281e';
+  ctx.fillRect(0, 0, 256, 160);
+  ctx.strokeStyle = '#d9b574';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 236, 140);
+  ctx.strokeStyle = '#291c15';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(22, 22, 212, 116);
+  for (let i = 0; i < 3; i++) {
+    const cx = 64 + i * 64;
+    ctx.fillStyle = i === 1 ? '#e2c280' : '#2f2018';
+    ctx.beginPath();
+    ctx.moveTo(cx, 48);
+    ctx.lineTo(cx + 24, 80);
+    ctx.lineTo(cx, 112);
+    ctx.lineTo(cx - 24, 80);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#a33124';
+    ctx.beginPath();
+    ctx.moveTo(cx, 62);
+    ctx.lineTo(cx + 12, 80);
+    ctx.lineTo(cx, 98);
+    ctx.lineTo(cx - 12, 80);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createOasisWaterShader(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     uniforms: {
       uTime: { value: 0 },
-      uShallowColor: { value: new THREE.Color(0x2f8f83) },
-      uDeepColor: { value: new THREE.Color(0x0c3c4c) },
-      uSkyColor: { value: new THREE.Color(0xe6cfb0) },
+      uShallowColor: { value: new THREE.Color(0x28999a) },
+      uDeepColor: { value: new THREE.Color(0x0b4b68) },
+      uSkyColor: { value: new THREE.Color(0xa6cde3) },
+      uSunColor: { value: new THREE.Color(0xfff1cc) },
     },
     vertexShader: `
       uniform float uTime;
@@ -299,9 +441,10 @@ function createOasisWaterShader(): THREE.ShaderMaterial {
       void main() {
         vUv = uv;
         vec3 p = position;
-        float w1 = sin(p.x * 0.25 + uTime * 1.8) * 0.06;
-        float w2 = cos(p.z * 0.31 - uTime * 1.35) * 0.05;
-        p.y += w1 + w2;
+        float w1 = sin(p.x * 0.28 + uTime * 1.9) * 0.055;
+        float w2 = cos(p.z * 0.34 - uTime * 1.45) * 0.045;
+        float w3 = sin((p.x + p.z) * 0.22 + uTime * 2.2) * 0.025;
+        p.y += w1 + w2 + w3;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -312,27 +455,48 @@ function createOasisWaterShader(): THREE.ShaderMaterial {
       uniform vec3 uShallowColor;
       uniform vec3 uDeepColor;
       uniform vec3 uSkyColor;
+      uniform vec3 uSunColor;
       varying vec3 vWorldPos;
       varying vec2 vUv;
       void main() {
         vec2 c = (vUv - 0.5) * 2.0;
         float dist = length(c);
-        float rimFade = 1.0 - smoothstep(0.68, 0.99, dist);
+        float rimFade = 1.0 - smoothstep(0.72, 0.99, dist);
         if (rimFade <= 0.01) discard;
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float nx = sin(vWorldPos.x * 0.55 + uTime * 2.1) * 0.09 + cos(vWorldPos.z * 0.7 - uTime * 1.6) * 0.07;
-        float nz = cos(vWorldPos.x * 0.45 - uTime * 1.9) * 0.09 + sin(vWorldPos.z * 0.65 + uTime * 1.4) * 0.07;
+        // Three-octave animated organic ripples (fast single-pass Ultra look!)
+        float wx = vWorldPos.x;
+        float wz = vWorldPos.z;
+        float nx = sin(wx * 0.62 + uTime * 2.2) * 0.075
+                 + cos(wz * 0.88 - uTime * 1.75) * 0.058
+                 + sin((wx - wz) * 1.35 + uTime * 2.75) * 0.036;
+        float nz = cos(wx * 0.56 - uTime * 2.0) * 0.075
+                 + sin(wz * 0.78 + uTime * 1.55) * 0.058
+                 + cos((wx + wz) * 1.42 - uTime * 2.5) * 0.036;
         vec3 N = normalize(vec3(nx, 1.0, nz));
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        vec3 waterCol = mix(uDeepColor, uShallowColor, smoothstep(0.25, 0.9, dist));
-        vec3 L = normalize(vec3(0.55, 0.52, -0.65));
+        float ndotv = max(dot(N, V), 0.0);
+        float fresnel = pow(1.0 - ndotv, 3.2);
+        // Subtle animated desert-oasis shallow caustic shimmer
+        float caust = pow(0.5 + 0.5 * sin(wx * 0.95 + wz * 0.72 + uTime * 2.3), 4.0)
+                    * pow(0.5 + 0.5 * cos(wx * 0.78 - wz * 1.12 - uTime * 1.9), 3.0);
+        float depthT = smoothstep(0.18, 0.86, dist);
+        vec3 waterCol = mix(uDeepColor, uShallowColor, depthT);
+        waterCol += vec3(0.32, 0.62, 0.60) * caust * (0.28 + 0.48 * depthT);
+        // Soft sandy shoreline wet foam edge
+        float foam = smoothstep(0.66, 0.84, dist) * (0.55 + 0.45 * sin(wx * 1.5 + wz * 1.3 + uTime * 3.0));
+        // Crisp dual-lobe solar specular reflection glints
+        vec3 L = normalize(vec3(0.52, 0.56, -0.64));
         vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 96.0) * 1.45;
-        // Subtle animated palm/sky reflection banding
-        float reflBand = 0.5 + 0.5 * sin(vWorldPos.x * 0.14 + vWorldPos.z * 0.1 + uTime * 0.5);
-        vec3 skyRefl = mix(uSkyColor * 0.85, vec3(0.45, 0.65, 0.78), reflBand * 0.4);
-        vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.88 + 0.16, 0.0, 0.85)) + vec3(1.0, 0.93, 0.76) * spec;
-        gl_FragColor = vec4(col, rimFade * mix(0.84, 0.96, fresnel));
+        float specBroad = pow(max(dot(N, H), 0.0), 42.0) * 0.42;
+        float specSharp = pow(max(dot(N, H), 0.0), 190.0) * 2.15;
+        // Sky reflection band matching Ultra desert water
+        float reflBand = 0.5 + 0.5 * sin(wx * 0.16 + wz * 0.11 + uTime * 0.55);
+        vec3 skyRefl = mix(uSkyColor * 0.92, vec3(0.84, 0.90, 0.95), reflBand * 0.35);
+        vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.82 + 0.18, 0.0, 0.86));
+        col += vec3(0.85, 0.92, 0.94) * foam * 0.24;
+        col += uSunColor * (specBroad + specSharp);
+        float alpha = rimFade * mix(0.76, 0.96, clamp(fresnel + (1.0 - depthT) * 0.35, 0.0, 1.0));
+        gl_FragColor = vec4(col, alpha);
       }
     `,
   });
@@ -979,42 +1143,110 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
     birdPivots.push({ g: bg, phase: b * 1.35, rad: 48 + b * 14, h: 68 + b * 7 });
   }
 
-  // 3. Bedouin Camp ("خيمة البدو"): striped draped tent, open front awning, patterned rug, stone campfire + flames
+  // 3. Bedouin Camp ("خيمة البدو"): weathered woven PBR fabric tent, awning, guy ropes & stakes, patterned rug, grounded shadow
   const bPos = WORLD_LIFE_LANDMARKS.bedouinCamp;
   const bY = getGroundHeight(bPos.x, bPos.z);
   const tentGroup = new THREE.Group();
   tentGroup.position.set(bPos.x, bY, bPos.z);
   tentGroup.rotation.y = -0.75;
-  const tentFabric = new THREE.MeshStandardMaterial({ color: 0x4b3b2c, roughness: 0.96, side: THREE.DoubleSide });
-  const tentStripe = new THREE.MeshStandardMaterial({ color: 0x9c8260, roughness: 0.94, side: THREE.DoubleSide });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.9 });
-  const canopy = new THREE.Mesh(new THREE.ConeGeometry(7.6, 3.2, 4), tentFabric);
+  const tentTex = createBedouinTentTexture();
+  const tentFabric = new THREE.MeshStandardMaterial({
+    map: tentTex.map,
+    bumpMap: tentTex.bumpMap,
+    bumpScale: 0.06,
+    roughness: 0.94,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.92 });
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0x9b8259, roughness: 0.95 });
+  // Grounded contact shadow beneath tent canopy & rug
+  const tentShadowCanvas = document.createElement('canvas');
+  tentShadowCanvas.width = 128;
+  tentShadowCanvas.height = 128;
+  const tsCtx = tentShadowCanvas.getContext('2d')!;
+  const tsGrad = tsCtx.createRadialGradient(64, 64, 10, 64, 64, 60);
+  tsGrad.addColorStop(0, 'rgba(20,14,8,0.58)');
+  tsGrad.addColorStop(1, 'rgba(20,14,8,0)');
+  tsCtx.fillStyle = tsGrad;
+  tsCtx.fillRect(0, 0, 128, 128);
+  const tentShadowTex = new THREE.CanvasTexture(tentShadowCanvas);
+  const tentShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(16.0, 12.2),
+    new THREE.MeshBasicMaterial({ map: tentShadowTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }),
+  );
+  tentShadow.rotation.x = -Math.PI / 2;
+  tentShadow.position.set(0, 0.025, 0.4);
+  tentGroup.add(tentShadow);
+
+  // Peaked woven fabric canopy + sloped front awning extension
+  const canopy = new THREE.Mesh(new THREE.ConeGeometry(8.2, 3.3, 4), tentFabric);
   canopy.rotation.y = Math.PI / 4;
-  canopy.scale.set(1.32, 1.0, 0.95);
-  canopy.position.y = 3.2;
+  canopy.scale.set(1.36, 1.0, 1.02);
+  canopy.position.y = 3.25;
   canopy.castShadow = true;
+  canopy.receiveShadow = true;
   tentGroup.add(canopy);
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.0, 0.18), tentFabric);
-  backWall.position.set(0, 1.0, -3.5);
+
+  const awning = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 3.4), tentFabric);
+  awning.rotation.x = -Math.PI / 2 + 0.19;
+  awning.position.set(0, 2.24, 4.9);
+  awning.castShadow = true;
+  tentGroup.add(awning);
+
+  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 2.25), tentFabric);
+  backWall.position.set(0, 1.12, -3.7);
+  backWall.receiveShadow = true;
   tentGroup.add(backWall);
-  const stripeBand = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.42, 0.22), tentStripe);
-  stripeBand.position.set(0, 1.75, -3.5);
-  tentGroup.add(stripeBand);
-  for (const sx of [-5.4, 5.4]) {
-    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.0, 7.0), tentFabric);
-    sideWall.position.set(sx, 1.0, 0);
+
+  for (const sx of [-5.55, 5.55]) {
+    const sideWall = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 2.25), tentFabric);
+    sideWall.rotation.y = Math.PI / 2;
+    sideWall.position.set(sx, 1.12, 0.1);
+    sideWall.receiveShadow = true;
     tentGroup.add(sideWall);
   }
-  for (const [px, pz] of [[-5.1, -3.4], [5.1, -3.4], [-5.1, 3.4], [5.1, 3.4], [0, 0]]) {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, px === 0 ? 4.6 : 2.3, 6), woodMat);
-    pole.position.set(px, px === 0 ? 2.3 : 1.15, pz);
+  for (const [px, pz, h] of [
+    [-5.2, -3.55, 2.4], [5.2, -3.55, 2.4],
+    [-5.2, 3.6, 2.45], [5.2, 3.6, 2.45],
+    [-5.2, 6.4, 2.05], [5.2, 6.4, 2.05],
+    [0, 0, 4.75],
+  ]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, h, 7), woodMat);
+    pole.position.set(px, h * 0.5, pz);
+    pole.castShadow = true;
     tentGroup.add(pole);
   }
+  // Angled guy ropes staked firmly into desert sand
+  const ropeAnchors: Array<[number, number, number, number, number]> = [
+    [-5.2, 2.25, -3.55, -8.2, -5.6],
+    [5.2, 2.25, -3.55, 8.2, -5.6],
+    [-5.2, 2.25, 3.6, -8.4, 4.6],
+    [5.2, 2.25, 3.6, 8.4, 4.6],
+    [-5.2, 1.98, 6.4, -7.8, 8.2],
+    [5.2, 1.98, 6.4, 7.8, 8.2],
+  ];
+  for (const [ax, ay, az, gx, gz] of ropeAnchors) {
+    const dx = gx - ax;
+    const dy = 0.08 - ay;
+    const dz = gz - az;
+    const len = Math.hypot(dx, dy, dz);
+    const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, len, 4), ropeMat);
+    rope.position.set((ax + gx) * 0.5, (ay + 0.08) * 0.5, (az + gz) * 0.5);
+    rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx, dy, dz).normalize());
+    tentGroup.add(rope);
+    const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.45, 5), woodMat);
+    stake.position.set(gx, 0.18, gz);
+    stake.rotation.z = gx < 0 ? 0.3 : -0.3;
+    tentGroup.add(stake);
+  }
+  // Woven traditional patterned Bedouin carpet rug
   const rug = new THREE.Mesh(
-    new THREE.BoxGeometry(6.2, 0.06, 4.0),
-    new THREE.MeshStandardMaterial({ color: 0x8c2d23, roughness: 0.95 }),
+    new THREE.BoxGeometry(6.6, 0.06, 4.2),
+    new THREE.MeshStandardMaterial({ map: createBedouinRugTexture(), roughness: 0.96 }),
   );
   rug.position.set(0, 0.04, 1.6);
+  rug.receiveShadow = true;
   tentGroup.add(rug);
   // Stone campfire ring + crossed logs + layered flickering flame cones
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6b6054, roughness: 0.96 });
@@ -1954,16 +2186,23 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
       if (c.fleeTimer > 0) c.fleeTimer = Math.max(0, c.fleeTimer - dt);
 
       if (c.isShepherd) {
-        if (distP < 24 && c.speechCooldown <= 0) {
-          const line = SUDANESE_SHEPHERD_LINES[Math.floor(Math.random() * SUDANESE_SHEPHERD_LINES.length)];
-          callbacks.onSpeak(line, distP);
-          c.speechCooldown = 16;
+        if (c.fleeTimer > 0) {
+          c.x += c.dir * 4.8 * dt;
+          c.y = getGroundHeight(c.x, c.z);
+          c.yaw = c.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+          c.animPhase += dt * 14.0;
+        } else {
+          if (distP < 24 && c.speechCooldown <= 0) {
+            const line = SUDANESE_SHEPHERD_LINES[Math.floor(Math.random() * SUDANESE_SHEPHERD_LINES.length)];
+            callbacks.onSpeak(line, distP);
+            c.speechCooldown = 16;
+          }
+          c.x = c.homeX + Math.sin(elapsed * 0.22) * 10;
+          c.z = c.homeZ + Math.cos(elapsed * 0.17) * 6;
+          c.y = getGroundHeight(c.x, c.z);
+          c.yaw = Math.atan2(-Math.cos(elapsed * 0.22) * 10, Math.sin(elapsed * 0.17) * 6);
+          c.animPhase += dt * 3.8;
         }
-        c.x = c.homeX + Math.sin(elapsed * 0.22) * 10;
-        c.z = c.homeZ + Math.cos(elapsed * 0.17) * 6;
-        c.y = getGroundHeight(c.x, c.z);
-        c.yaw = Math.atan2(-Math.cos(elapsed * 0.22) * 10, Math.sin(elapsed * 0.17) * 6);
-        c.animPhase += dt * 3.8;
       } else {
         const curSpd = c.fleeTimer > 0 ? 5.2 : c.speed;
         c.x += c.dir * curSpd * dt;
@@ -2076,9 +2315,48 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
   const alertNearbyCitizens = (x: number, z: number, radius: number) => {
     for (const c of citizens) {
       if (!c.isShepherd && Math.hypot(c.x - x, c.z - z) <= radius) {
-        c.fleeTimer = 8.0;
+        c.fleeTimer = Math.max(c.fleeTimer, 10.0);
+        // Turn away from the threat/gunshot
+        c.dir = c.x >= x ? 1 : -1;
       }
     }
+  };
+
+  const attackCivilianAlongRay = (
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    maxDist: number,
+  ): { hit: boolean; hitX: number; hitY: number; hitZ: number; isShepherd: boolean } | null => {
+    let bestT = maxDist;
+    let bestC: CitizenEntity | null = null;
+    for (const c of citizens) {
+      const toX = c.x - originX;
+      const toY = c.y + 0.95 - originY;
+      const toZ = c.z - originZ;
+      const proj = toX * dirX + toY * dirY + toZ * dirZ;
+      if (proj < 0.4 || proj > bestT) continue;
+      const dSq = (toX - dirX * proj) ** 2 + (toY - dirY * proj) ** 2 + (toZ - dirZ * proj) ** 2;
+      if (dSq < 1.1 * 1.1) {
+        bestT = proj;
+        bestC = c;
+      }
+    }
+    if (!bestC) return null;
+    bestC.fleeTimer = 14.0;
+    bestC.dir = bestC.x >= originX ? 1 : -1;
+    bestC.speechCooldown = 5.0;
+    alertNearbyCitizens(bestC.x, bestC.z, 48);
+    return {
+      hit: true,
+      hitX: originX + dirX * bestT,
+      hitY: originY + dirY * bestT,
+      hitZ: originZ + dirZ * bestT,
+      isShepherd: Boolean(bestC.isShepherd),
+    };
   };
 
   const findNearestStealableTraffic = (x: number, z: number, maxDist: number): TrafficEntity | null => {
@@ -2108,6 +2386,7 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
     spawnPoints: { shepherdX: sx, shepherdZ: sz },
     update,
     alertNearbyCitizens,
+    attackCivilianAlongRay,
     findNearestStealableTraffic,
   };
 }

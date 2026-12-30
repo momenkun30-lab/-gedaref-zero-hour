@@ -74,6 +74,7 @@ import {
   type DetailedWeaponViewModel,
 } from './weaponViewmodels';
 import { CombatVfxSystem } from './combatVfx';
+import { buildDirtBikeRig } from './dirtBike';
 import type { SquadOrderId } from '../components/SquadCommandMenu';
 import type { TabletSystemKind, TabletUnitMarker } from '../components/StrikeTabletOverlay';
 import { animateSoldierRig, buildTacticalSoldierRig, type SoldierRig } from './soldierModel';
@@ -186,7 +187,7 @@ export interface HudSnapshot {
 
 interface DrivableEntity {
   id: string;
-  kind: 'jet' | 'tank' | 'vehicle' | 'pickup' | 'truck';
+  kind: 'jet' | 'tank' | 'vehicle' | 'pickup' | 'truck' | 'bike';
   faction: Faction;
   mesh: THREE.Group;
   rig?: VehicleRig;
@@ -473,8 +474,8 @@ export class AlQadarifEngine {
 
   // Weapons
   private weaponId: WeaponId = 'rifle';
-  private magAmmo: Record<WeaponId, number> = { pistol: 15, rifle: 30, rpg: 1 };
-  private reserveAmmo: Record<WeaponId, number> = { pistol: 90, rifle: 180, rpg: 10 };
+  private magAmmo: Record<WeaponId, number> = { fists: 0, pistol: 15, rifle: 30, rpg: 1 };
+  private reserveAmmo: Record<WeaponId, number> = { fists: 0, pistol: 90, rifle: 180, rpg: 10 };
   private fireCooldown = 0;
   private reloadTimer = 0;
   private reloadTotal = 1.6;
@@ -1919,6 +1920,32 @@ export class AlQadarifEngine {
       yaw: p4Yaw,
       pitch: p4Pose.pitch,
       roll: p4Pose.roll,
+      speed: 0,
+      throttle: 0,
+    });
+
+    // Rideable Tactical Desert Dirt Bike parked prominently near HQ entrance!
+    const bikeRig = buildDirtBikeRig();
+    const bkX = hq.x + 8.0;
+    const bkZ = plazaFrontZ - (isFriendly ? 12.0 : -12.0);
+    const bkYaw = isFriendly ? -0.55 : Math.PI + 0.55;
+    const bkY = sampleDriveSurfaceHeight(bkX, bkZ).y;
+    bikeRig.group.position.set(bkX, bkY, bkZ);
+    bikeRig.group.rotation.y = bkYaw;
+    this.worldGroup.add(bikeRig.group);
+    this.vehicles.push({
+      id: `${hq.id}-dirt-bike`,
+      kind: 'bike',
+      faction,
+      mesh: bikeRig.group,
+      rig: bikeRig,
+      physics: createVehiclePhysicsState(bkX, bkZ, bkYaw),
+      worldX: bkX,
+      worldY: bkY,
+      worldZ: bkZ,
+      yaw: bkYaw,
+      pitch: 0,
+      roll: 0,
       speed: 0,
       throttle: 0,
     });
@@ -4015,9 +4042,10 @@ export class AlQadarifEngine {
       return;
     }
 
-    if (code === 'Digit1') this.switchWeapon('pistol');
-    else if (code === 'Digit2') this.switchWeapon('rifle');
-    else if (code === 'Digit3') this.switchWeapon('rpg');
+    if (code === 'Digit1') this.switchWeapon('fists');
+    else if (code === 'Digit2') this.switchWeapon('pistol');
+    else if (code === 'Digit3') this.switchWeapon('rifle');
+    else if (code === 'Digit4') this.switchWeapon('rpg');
     else if (code === 'KeyR') this.startReload();
     else if (code === 'KeyC') this.crouching = !this.crouching;
     else if (code === 'KeyV') this.togglePerspective();
@@ -4129,8 +4157,8 @@ export class AlQadarifEngine {
     this.activeElevator = null;
     this.health = 100;
     this.armor = 100;
-    this.magAmmo = { pistol: 15, rifle: 30, rpg: 1 };
-    this.reserveAmmo = { pistol: 90, rifle: 180, rpg: 10 };
+    this.magAmmo = { fists: 0, pistol: 15, rifle: 30, rpg: 1 };
+    this.reserveAmmo = { fists: 0, pistol: 90, rifle: 180, rpg: 10 };
     this.teleportTo(INITIAL_SPAWN.x, INITIAL_SPAWN.z, 'مقر القيادة');
     this.gameMode = 'playing';
     document.body.dataset.state = 'playing';
@@ -4159,6 +4187,7 @@ export class AlQadarifEngine {
 
   public startReload(): void {
     const spec = WEAPONS[this.weaponId];
+    if (spec.magSize <= 0) return;
     if (this.reloadTimer > 0) return;
     if (this.magAmmo[this.weaponId] >= spec.magSize) return;
     if (this.reserveAmmo[this.weaponId] <= 0) return;
@@ -4178,12 +4207,12 @@ export class AlQadarifEngine {
       const v = this.activeVehicle;
       const lx = v.worldX - this.originX;
       const lz = v.worldZ - this.originZ;
-      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : 10.6;
-      const height = v.kind === 'truck' ? 5.8 : 4.6;
+      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : v.kind === 'bike' ? 5.6 : 10.6;
+      const height = v.kind === 'truck' ? 5.8 : v.kind === 'bike' ? 2.4 : 4.6;
       this.cockpit?.setVisible(false);
       v.mesh.visible = true;
       this.camera.position.set(lx + Math.sin(v.yaw) * dist, v.worldY + height, lz + Math.cos(v.yaw) * dist);
-      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + 1.85, lz - Math.cos(v.yaw) * 4.5);
+      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + (v.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(v.yaw) * 4.5);
     }
     this.emitSnapshot();
   }
@@ -4199,7 +4228,8 @@ export class AlQadarifEngine {
   }
 
   public applyLookDelta(dx: number, dy: number): void {
-    const sens = this.ads ? 0.0017 : 0.0029;
+    // Crisp, immediate touch & mouse response (zero lag on light phone swipes)
+    const sens = this.ads ? 0.0026 : 0.0052;
     this.yaw -= dx * sens;
     this.pitch = Math.max(-1.35, Math.min(1.35, this.pitch - dy * sens));
   }
@@ -4535,8 +4565,8 @@ export class AlQadarifEngine {
       return;
     }
 
-    // 3. Check nearby vehicles / jets to board
-    const nearVeh = this.findNearestVehicle(7.5);
+    // 3. Check nearby vehicles / bikes / jets to board (unified generous 12.5m radius!)
+    const nearVeh = this.findNearestVehicle(12.5);
     if (nearVeh && !nearVeh.destroyed) {
       this.activeVehicle = nearVeh;
       this.traversal = nearVeh.kind === 'jet' ? 'jet' : 'vehicle';
@@ -4554,16 +4584,16 @@ export class AlQadarifEngine {
         if (!nearVeh.physics) {
           nearVeh.physics = createVehiclePhysicsState(nearVeh.worldX, nearVeh.worldZ, nearVeh.yaw);
         }
-        // Snap chase camera behind vehicle immediately on boarding so players see their car clearly on frame 1
+        // Snap chase camera behind vehicle immediately on boarding so players see their ride clearly on frame 1
         const lx = nearVeh.worldX - this.originX;
         const lz = nearVeh.worldZ - this.originZ;
-        const dist = nearVeh.kind === 'truck' ? 14.5 : nearVeh.kind === 'tank' ? 12.8 : 10.6;
-        const height = nearVeh.kind === 'truck' ? 5.8 : 4.6;
+        const dist = nearVeh.kind === 'truck' ? 14.5 : nearVeh.kind === 'tank' ? 12.8 : nearVeh.kind === 'bike' ? 5.6 : 10.6;
+        const height = nearVeh.kind === 'truck' ? 5.8 : nearVeh.kind === 'bike' ? 2.4 : 4.6;
         this.camera.position.set(lx + Math.sin(nearVeh.yaw) * dist, nearVeh.worldY + height, lz + Math.cos(nearVeh.yaw) * dist);
-        this.camera.lookAt(lx - Math.sin(nearVeh.yaw) * 4.5, nearVeh.worldY + 1.85, lz - Math.cos(nearVeh.yaw) * 4.5);
+        this.camera.lookAt(lx - Math.sin(nearVeh.yaw) * 4.5, nearVeh.worldY + (nearVeh.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(nearVeh.yaw) * 4.5);
         this.thirdPerson = true; // Heroic chase camera by default on boarding
         this.sound.playVehicleDoorSlam();
-        this.notify(ARABIC_LABELS.prompts.driveArmor);
+        this.notify(nearVeh.kind === 'bike' ? 'ركوب الدراجة النارية' : ARABIC_LABELS.prompts.driveArmor);
       }
       this.emitSnapshot();
       return;
@@ -4583,8 +4613,8 @@ export class AlQadarifEngine {
       for (const p of this.destruction.props) {
         if (p.kind === 'ammoCrate' && !p.broken) {
           if (Math.hypot(this.playerX - p.worldPos.x, this.playerZ - p.worldPos.z) < 4.5) {
-            this.magAmmo = { pistol: WEAPONS.pistol.magSize, rifle: WEAPONS.rifle.magSize, rpg: WEAPONS.rpg.magSize };
-            this.reserveAmmo = { pistol: WEAPONS.pistol.reserveMax, rifle: WEAPONS.rifle.reserveMax, rpg: WEAPONS.rpg.reserveMax };
+            this.magAmmo = { fists: 0, pistol: WEAPONS.pistol.magSize, rifle: WEAPONS.rifle.magSize, rpg: WEAPONS.rpg.magSize };
+            this.reserveAmmo = { fists: 0, pistol: WEAPONS.pistol.reserveMax, rifle: WEAPONS.rifle.reserveMax, rpg: WEAPONS.rpg.reserveMax };
             this.sound.playAmmoRefill();
             this.notify(ARABIC_LABELS.prompts.reloaded);
             this.emitSnapshot();
@@ -4646,8 +4676,10 @@ export class AlQadarifEngine {
     if (this.findNearestSupportStation(6.8)) return 'استخدام';
     // Friendly camp soldiers command menu prompt
     if (this.findNearestFriendlySoldier(6.0)) return 'تحدث / أوامر';
-    const veh = this.findNearestVehicle(7.5);
-    if (veh && !veh.destroyed) return veh.kind === 'jet' ? ARABIC_LABELS.prompts.boardJet : ARABIC_LABELS.prompts.driveArmor;
+    const veh = this.findNearestVehicle(12.5);
+    if (veh && !veh.destroyed) {
+      return veh.kind === 'jet' ? ARABIC_LABELS.prompts.boardJet : veh.kind === 'bike' ? 'ركوب الدراجة' : ARABIC_LABELS.prompts.driveArmor;
+    }
     if (this.findNearestElevator(5.8)) return ARABIC_LABELS.prompts.callElevator;
     if (this.destruction) {
       for (const p of this.destruction.props) {
@@ -4679,6 +4711,65 @@ export class AlQadarifEngine {
     if (this.fireCooldown > 0 || this.reloadTimer > 0) return;
 
     const spec = WEAPONS[this.weaponId];
+    if (this.weaponId === 'fists') {
+      // Unarmed melee punch ("قبضة") — raycast close range against enemies, civilians, & glass/crates!
+      this.fireCooldown = 1 / spec.fireRate;
+      this.recoilKick = 1.0;
+      this.trauma = Math.min(1, this.trauma + spec.cameraShake);
+      this._raycaster.setFromCamera(this._ndcCenter, this.camera);
+      this._raycaster.far = spec.range;
+      const pDir = this._raycaster.ray.direction;
+      const pOrigX = this.camera.position.x + this.originX;
+      const pOrigY = this.camera.position.y;
+      const pOrigZ = this.camera.position.z + this.originZ;
+      let landed = false;
+
+      // 1. Check hostile soldiers within punch reach
+      for (const s of this.soldiers) {
+        if (s.faction !== 'enemy' || !s.alive) continue;
+        const toX = s.worldX - pOrigX;
+        const toY = s.worldY + 1.1 - pOrigY;
+        const toZ = s.worldZ - pOrigZ;
+        const proj = toX * pDir.x + toY * pDir.y + toZ * pDir.z;
+        if (proj < 0.2 || proj > spec.range) continue;
+        const dSq = (toX - pDir.x * proj) ** 2 + (toY - pDir.y * proj) ** 2 + (toZ - pDir.z * proj) ** 2;
+        if (dSq < 1.15 * 1.15) {
+          this.damageSoldier(s, 36, pDir.x, pDir.z, false);
+          this.hitMarkerTimer = 0.22;
+          landed = true;
+          break;
+        }
+      }
+      // 2. Check civilians (triggers police report & wanted level!)
+      if (!landed && this.worldLife) {
+        const civHit = this.worldLife.attackCivilianAlongRay(pOrigX, pOrigY, pOrigZ, pDir.x, pDir.y, pDir.z, spec.range + 0.6);
+        if (civHit) {
+          this.triggerCivilianPoliceReport(civHit.isShepherd);
+          this.hitMarkerTimer = 0.22;
+          landed = true;
+        }
+      }
+      // 3. Check breakable glass/crates within punch reach
+      if (!landed) {
+        const meleeHits = this._raycaster.intersectObjects(this.destruction.shootables, false);
+        if (meleeHits.length > 0) {
+          const prop = this.destruction.propByMesh.get(meleeHits[0].object);
+          if (prop && !prop.broken) {
+            prop.hp -= 24;
+            if (prop.kind === 'glass' || prop.hp <= 0) {
+              prop.broken = true;
+              prop.mesh.visible = false;
+              if (prop.contactShadow) prop.contactShadow.visible = false;
+              if (prop.kind === 'glass') this.sound.playGlassShatter();
+            }
+          }
+          landed = true;
+        }
+      }
+      this.sound.playPunch(landed);
+      this.emitSnapshot();
+      return;
+    }
     if (this.magAmmo[this.weaponId] <= 0) {
       this.startReload();
       return;
@@ -4695,6 +4786,9 @@ export class AlQadarifEngine {
     if (this.weaponId === 'pistol') this.sound.playPistol();
     else if (this.weaponId === 'rifle') this.sound.playRifle();
     else this.sound.playRpgLaunch();
+
+    // Nearby gunshots spook citizens slightly even if missed
+    this.worldLife?.alertNearbyCitizens(this.playerX, this.playerZ, 26);
 
     // Raycast from screen center
     this._raycaster.setFromCamera(this._ndcCenter, this.camera);
@@ -4788,11 +4882,31 @@ export class AlQadarifEngine {
       this._tmpVec3B.set(hitPt.x - this.originX, hitPt.y, hitPt.z - this.originZ);
       this.destruction.spawnParticles(this._tmpVec3B, 9, 0xfff0a0, 7.5, 0.38);
       this.hitMarkerTimer = 0.22;
-    } else if (hits.length > 0) {
-      const wEnd = new THREE.Vector3(hits[0].point.x + this.originX, hits[0].point.y, hits[0].point.z + this.originZ);
-      this.vfx.spawnTracer(muzzleOrigin, wEnd, 0xffe07d);
     } else {
-      this.vfx.spawnTracer(muzzleOrigin, endDefault, 0xffe07d);
+      // Check if bullet struck an innocent civilian or shepherd -> triggers Police Report!
+      const civHit = this.worldLife?.attackCivilianAlongRay(
+        muzzleOrigin.x,
+        muzzleOrigin.y,
+        muzzleOrigin.z,
+        dir.x,
+        dir.y,
+        dir.z,
+        Math.min(bestT, spec.range),
+      );
+      if (civHit) {
+        hitEntity = true;
+        const hitPt = new THREE.Vector3(civHit.hitX, civHit.hitY, civHit.hitZ);
+        this.vfx.spawnTracer(muzzleOrigin, hitPt, 0xffe07d);
+        this._tmpVec3B.set(civHit.hitX - this.originX, civHit.hitY, civHit.hitZ - this.originZ);
+        this.destruction.spawnParticles(this._tmpVec3B, 6, 0xef4444, 5.2, 0.32);
+        this.triggerCivilianPoliceReport(civHit.isShepherd);
+        this.hitMarkerTimer = 0.22;
+      } else if (hits.length > 0) {
+        const wEnd = new THREE.Vector3(hits[0].point.x + this.originX, hits[0].point.y, hits[0].point.z + this.originZ);
+        this.vfx.spawnTracer(muzzleOrigin, wEnd, 0xffe07d);
+      } else {
+        this.vfx.spawnTracer(muzzleOrigin, endDefault, 0xffe07d);
+      }
     }
     if (hitEntity) {
       if (this.magAmmo[this.weaponId] === 0 && this.reserveAmmo[this.weaponId] > 0) this.startReload();
@@ -5706,13 +5820,17 @@ export class AlQadarifEngine {
     v.mesh.position.set(v.worldX, v.worldY, v.worldZ);
     v.mesh.rotation.y = v.yaw;
 
-    // Animate multi-part VehicleRig suspension, steering pivots, spinning wheels, scrolling tank tracks & lights
+    // Animate multi-part VehicleRig suspension, steering pivots, spinning wheels, bike lean, scrolling tank tracks & lights
     if (v.rig) {
+      const isBike = v.kind === 'bike';
+      const bikeLean = isBike ? -p.steerAngle * Math.min(1, Math.abs(p.vForward) / 14) * 0.44 : 0;
       v.rig.bodyGroup.rotation.x = p.pitch + pose.pitch;
-      v.rig.bodyGroup.rotation.z = -(p.roll + pose.roll);
+      v.rig.bodyGroup.rotation.z = isBike ? bikeLean : -(p.roll + pose.roll);
       v.rig.bodyGroup.position.y = p.bumpOffset;
       v.rig.frontLeftPivot.rotation.y = p.steerAngle;
-      v.rig.frontRightPivot.rotation.y = p.steerAngle;
+      if (!isBike) {
+        v.rig.frontRightPivot.rotation.y = p.steerAngle;
+      }
       for (const w of v.rig.wheels) {
         w.rotation.x = -p.wheelSpin;
       }
@@ -5809,6 +5927,7 @@ export class AlQadarifEngine {
       !onAsphalt,
       v.kind === 'vehicle' || v.kind === 'truck' || v.kind === 'tank',
       brake > 0.1 || handbrake,
+      v.kind === 'bike',
     );
 
     this.playerX = v.worldX;
@@ -5841,15 +5960,15 @@ export class AlQadarifEngine {
     if (this.thirdPerson) {
       this.cockpit?.setVisible(false);
       v.mesh.visible = true;
-      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : 10.6;
-      const height = v.kind === 'truck' ? 5.8 : 4.6;
+      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : v.kind === 'bike' ? 5.6 : 10.6;
+      const height = v.kind === 'truck' ? 5.8 : v.kind === 'bike' ? 2.4 : 4.6;
       this._tmpVec3.set(lx + Math.sin(v.yaw) * dist + sx, v.worldY + height + sy, lz + Math.cos(v.yaw) * dist);
       this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-9 * dt));
-      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + 1.85, lz - Math.cos(v.yaw) * 4.5);
+      this.camera.lookAt(lx - Math.sin(v.yaw) * 4.5, v.worldY + (v.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(v.yaw) * 4.5);
     } else {
-      // First-Person Armored 3D Cockpit View (matches 10506402874873908334.jpg blueprint!)
-      const eyeForward = v.kind === 'truck' ? 1.85 : 0.45;
-      const eyeHeight = v.kind === 'truck' ? 2.5 : v.kind === 'tank' ? 2.55 : 1.95;
+      // First-Person Armored 3D Cockpit View (disabled on tank/dirt bike)
+      const eyeForward = v.kind === 'truck' ? 1.85 : v.kind === 'bike' ? 0.15 : 0.45;
+      const eyeHeight = v.kind === 'truck' ? 2.5 : v.kind === 'tank' ? 2.55 : v.kind === 'bike' ? 1.58 : 1.95;
       this.camera.position.set(
         lx - Math.sin(v.yaw) * eyeForward + sx * 0.25,
         v.worldY + eyeHeight + p.bumpOffset + sy * 0.25,
@@ -5857,10 +5976,10 @@ export class AlQadarifEngine {
       );
       this.camera.lookAt(
         lx - Math.sin(v.yaw) * 45,
-        v.worldY + eyeHeight - 0.55,
+        v.worldY + eyeHeight - (v.kind === 'bike' ? 0.35 : 0.55),
         lz - Math.cos(v.yaw) * 45,
       );
-      if (this.cockpit && v.kind !== 'tank') {
+      if (this.cockpit && v.kind !== 'tank' && v.kind !== 'bike') {
         const portrait = this.camera.aspect < 0.9;
         this.cockpit.root.position.set(portrait ? -0.16 : -0.30, 0.04, portrait ? -0.60 : -0.34);
         this.cockpit.root.scale.setScalar(portrait ? 0.56 : 0.86);
@@ -6097,7 +6216,7 @@ export class AlQadarifEngine {
       enemyKills: this.enemyKills,
       wantedLevel: this.wantedLevel,
       vehicleBoost: this.vehicleBoost,
-      nearVehicle: this.vehicles.some((v) => v.kind !== 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 11),
+      nearVehicle: this.vehicles.some((v) => v.kind !== 'jet' && !v.destroyed && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 12.5),
       nearJet: this.vehicles.some((v) => v.kind === 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 18),
       nearDrone: Math.hypot(this.dronePadX - this.playerX, this.dronePadZ - this.playerZ) < 14,
       radioPlaying: this.radioPlaying,
@@ -6137,21 +6256,55 @@ export class AlQadarifEngine {
     this.emitSnapshot();
   }
 
+  private triggerCivilianPoliceReport(isShepherd: boolean): void {
+    this.wantedLevel = Math.min(5, Math.max(1, this.wantedLevel + 1));
+    this.wantedDecayTimer = 0;
+    this.sound.playRadioBeep();
+    this.notify('تم الإبلاغ عنك لدى الشرطة!');
+    const cry = isShepherd
+      ? 'يا زول الحقوني! زول اعتدى عليّ! بلغوا الشرطة!'
+      : 'يا زول الحقوني! الشرطة في الطريق إليك!';
+    this.squadSubtitleAr = cry;
+    this.squadSubtitleTimer = 5.0;
+    this.sound.speakArabic(cry);
+  }
+
   public boardNearestVehicleOrSteal(): void {
     if (this.traversal === 'vehicle' || this.traversal === 'jet') {
       this.triggerInteract();
       return;
     }
-    // Try military vehicles first
-    const nearestMil = this.vehicles.find(
-      (v) => v.kind !== 'jet' && Math.hypot(v.worldX - this.playerX, v.worldZ - this.playerZ) < 11,
-    );
-    if (nearestMil) {
-      this.triggerInteract();
+    // Try military vehicles / dirt bike first — board directly with unified 12.5m radius!
+    const nearestMil = this.findNearestVehicle(12.5);
+    if (nearestMil && !nearestMil.destroyed && nearestMil.kind !== 'jet') {
+      this.activeVehicle = nearestMil;
+      this.traversal = 'vehicle';
+      this.weaponRig.visible = false;
+      this.thirdPersonAvatar.visible = false;
+      this.yaw = nearestMil.yaw;
+      if (nearestMil.kind === 'tank') {
+        this.tankTurretYaw = 0;
+        this.tankCannonPitch = 0;
+      }
+      if (!nearestMil.physics) {
+        nearestMil.physics = createVehiclePhysicsState(nearestMil.worldX, nearestMil.worldZ, nearestMil.yaw);
+      }
+      const lx = nearestMil.worldX - this.originX;
+      const lz = nearestMil.worldZ - this.originZ;
+      const dist = nearestMil.kind === 'truck' ? 14.5 : nearestMil.kind === 'tank' ? 12.8 : nearestMil.kind === 'bike' ? 5.6 : 10.6;
+      const height = nearestMil.kind === 'truck' ? 5.8 : nearestMil.kind === 'bike' ? 2.4 : 4.6;
+      this.cockpit?.setVisible(false);
+      nearestMil.mesh.visible = true;
+      this.camera.position.set(lx + Math.sin(nearestMil.yaw) * dist, nearestMil.worldY + height, lz + Math.cos(nearestMil.yaw) * dist);
+      this.camera.lookAt(lx - Math.sin(nearestMil.yaw) * 4.5, nearestMil.worldY + (nearestMil.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(nearestMil.yaw) * 4.5);
+      this.thirdPerson = true;
+      this.sound.playVehicleDoorSlam();
+      this.notify(nearestMil.kind === 'bike' ? 'ركوب الدراجة النارية' : ARABIC_LABELS.prompts.driveArmor);
+      this.emitSnapshot();
       return;
     }
     // Steal nearest civilian AI traffic car -> raises Wanted Level!
-    const trafficCar = this.worldLife?.findNearestStealableTraffic(this.playerX, this.playerZ, 12);
+    const trafficCar = this.worldLife?.findNearestStealableTraffic(this.playerX, this.playerZ, 12.5);
     if (trafficCar) {
       trafficCar.stolen = true;
       trafficCar.group.visible = false;

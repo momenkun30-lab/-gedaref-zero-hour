@@ -194,9 +194,11 @@ function buildHeldWeapons(darkMetalMat: THREE.MeshStandardMaterial, woodMat: THR
   warhead.position.set(0, 0.05, -0.72);
   rpg.add(warhead);
 
+  const fists = new THREE.Group();
+  fists.visible = false;
   pistol.visible = false;
   rpg.visible = false;
-  return { pistol, rifle, rpg };
+  return { fists, pistol, rifle, rpg };
 }
 
 /**

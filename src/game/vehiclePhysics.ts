@@ -13,7 +13,7 @@
 
 export type GearMode = 'D' | 'R';
 export type DriveMode = 'rwd' | '4wd';
-export type GroundVehicleKind = 'vehicle' | 'pickup' | 'truck' | 'tank';
+export type GroundVehicleKind = 'vehicle' | 'pickup' | 'truck' | 'tank' | 'bike';
 
 export interface VehicleColliderBox {
   minX: number;
@@ -103,6 +103,21 @@ export const VEHICLE_SPECS: Record<GroundVehicleKind, VehicleSpec> = {
     trackWidth: 3.44,
     isDiesel: true,
     gearRatios: [4.6, 2.8, 1.85, 1.25, 0.92],
+  },
+  bike: {
+    maxSpeedAsphaltMps: 42, // ~151 km/h nimble desert dual-sport
+    reverseMaxMps: 5.0,
+    engineAccel: 21.5,
+    brakeDecel: 30.0,
+    handbrakeDecel: 24.0,
+    massFactor: 0.55,
+    halfWidth: 0.55,
+    halfLength: 1.15,
+    wheelRadius: 0.36,
+    wheelbase: 1.5,
+    trackWidth: 0.36,
+    isDiesel: false,
+    gearRatios: [3.2, 2.15, 1.52, 1.15, 0.9],
   },
 };
 

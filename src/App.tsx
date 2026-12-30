@@ -281,7 +281,7 @@ export default function App() {
 
           {/* Single flat borderless control hint line */}
           <div className="hud-stroke text-center text-xs font-bold text-[#efe4d0]/90 sm:text-sm">
-            تحرك بالأسهم · إطلاق بالماوس · 1 مسدس · 2 رشاش · 3 بازوكا · تفاعل · خريطة · إيقاف مؤقت
+            تحرك بالأسهم · إطلاق بالماوس · 1 قبضة · 2 مسدس · 3 رشاش · 4 بازوكا · تفاعل · خريطة · إيقاف مؤقت
           </div>
         </div>
       )}
@@ -382,18 +382,22 @@ export default function App() {
                 {/* Active Weapon Card + Glowing Green Drone Battery */}
                 <div className="flex items-center gap-1.5 rounded-lg border border-white/35 bg-slate-950/58 px-2.5 py-1 text-white shadow tabular-nums">
                   <span className="text-xs font-black text-amber-200">{weapon.nameAr}</span>
-                  <span className="text-sm font-black">
-                    {snap.reloading ? '...' : snap.magAmmo}
-                    <span className="text-[10px] font-bold text-white/65">/{snap.reserveAmmo}</span>
-                  </span>
+                  {snap.weaponId !== 'fists' && (
+                    <span className="text-sm font-black">
+                      {snap.reloading ? '...' : snap.magAmmo}
+                      <span className="text-[10px] font-bold text-white/65">/{snap.reserveAmmo}</span>
+                    </span>
+                  )}
                   <BatteryCharging className="h-4 w-4 text-emerald-400" />
                 </div>
-                <div className="h-1.5 w-28 overflow-hidden rounded-full bg-black/60">
-                  <div
-                    className="h-full bg-white"
-                    style={{ width: `${Math.max(0, Math.min(100, (snap.magAmmo / Math.max(1, WEAPONS[snap.weaponId].magSize)) * 100))}%` }}
-                  />
-                </div>
+                {snap.weaponId !== 'fists' && (
+                  <div className="h-1.5 w-28 overflow-hidden rounded-full bg-black/60">
+                    <div
+                      className="h-full bg-white"
+                      style={{ width: `${Math.max(0, Math.min(100, (snap.magAmmo / Math.max(1, WEAPONS[snap.weaponId].magSize)) * 100))}%` }}
+                    />
+                  </div>
+                )}
               </div>
             )}
 

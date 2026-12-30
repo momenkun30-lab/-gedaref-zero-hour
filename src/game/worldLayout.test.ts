@@ -107,4 +107,9 @@ test('all Arabic HUD labels contain zero English letters', () => {
   assert.equal(/[a-zA-Z]/.test(formatDistanceArabic(420)), false);
   assert.equal(/[a-zA-Z]/.test(formatDistanceArabic(2450)), false);
   assert.equal(/[a-zA-Z]/.test(formatEtaArabic(1800, 12)), false);
+  assert.equal(/[a-zA-Z]/.test(WEAPONS.fists.nameAr), false);
+  assert.equal(WEAPONS.fists.nameAr, 'قبضة');
+  assert.equal(WEAPONS.fists.magSize, 0);
+  assert.equal(WEAPONS.fists.blastRadius, 0);
+  assert.ok(WEAPONS.fists.range > 2 && WEAPONS.fists.range <= 5);
 });

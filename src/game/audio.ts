@@ -248,6 +248,26 @@ export class SoundEngine {
   }
 
   // ==================== Weapons & Artillery (Layered + Desert Echo) ====================
+  playPunch(hit = false): void {
+    // Whoosh swing + crisp meaty impact thud when landing a fist strike
+    this.playNoise(0.11, 'bandpass', 580, 190, 0.22, 0.18, 0.05, 1.4);
+    if (hit && this.ctx && this.masterGain && !this.muted) {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.13);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.42, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.15);
+      this.playNoise(0.08, 'lowpass', 920, 220, 0.26, 0.14, 0.08, 0.9);
+    }
+  }
+
   playPistol(): void {
     // 1. Sharp mechanical supersonic crack
     this.playNoise(0.04, 'highpass', 2400, 900, 0.56, 0.14, 0.28);
@@ -428,6 +448,7 @@ export class SoundEngine {
     offRoad: boolean,
     isDiesel: boolean,
     braking = false,
+    isBike = false,
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -550,27 +571,27 @@ export class SoundEngine {
     }
 
     const absSpd = Math.abs(speedMps);
-    const baseHz = isDiesel ? 44 : 56;
-    const freqSpan = isDiesel ? 108 : 162;
+    const baseHz = isBike ? 78 : isDiesel ? 44 : 56;
+    const freqSpan = isBike ? 235 : isDiesel ? 108 : 162;
     const targetHz = baseHz + rpm01 * freqSpan;
 
-    this.vehOscA.frequency.setTargetAtTime(targetHz, now, 0.045);
-    this.vehOscB.frequency.setTargetAtTime(targetHz * 0.5, now, 0.045);
-    this.vehOscC.frequency.setTargetAtTime(targetHz * 1.498, now, 0.05);
-    this.vehLfo?.frequency.setTargetAtTime((isDiesel ? 8.5 : 12) + rpm01 * 24, now, 0.05);
-    this.vehLfoGain?.gain.setTargetAtTime(65 + throttle01 * 110, now, 0.05);
+    this.vehOscA.frequency.setTargetAtTime(targetHz, now, 0.035);
+    this.vehOscB.frequency.setTargetAtTime(targetHz * (isBike ? 1.0 : 0.5), now, 0.035);
+    this.vehOscC.frequency.setTargetAtTime(targetHz * (isBike ? 2.01 : 1.498), now, 0.04);
+    this.vehLfo?.frequency.setTargetAtTime((isBike ? 18 : isDiesel ? 8.5 : 12) + rpm01 * (isBike ? 42 : 24), now, 0.04);
+    this.vehLfoGain?.gain.setTargetAtTime((isBike ? 95 : 65) + throttle01 * (isBike ? 160 : 110), now, 0.04);
 
     this.vehFilter.frequency.setTargetAtTime(
-      (isDiesel ? 220 : 270) + rpm01 * 580 + throttle01 * 480,
+      (isBike ? 420 : isDiesel ? 220 : 270) + rpm01 * (isBike ? 1150 : 580) + throttle01 * (isBike ? 780 : 480),
       now,
-      0.055,
+      0.045,
     );
-    const engineVol = this.muted ? 0 : 0.1 + rpm01 * 0.095 + throttle01 * 0.1;
-    this.vehEngineGain.gain.setTargetAtTime(engineVol, now, 0.055);
+    const engineVol = this.muted ? 0 : (isBike ? 0.095 : 0.1) + rpm01 * 0.095 + throttle01 * 0.1;
+    this.vehEngineGain.gain.setTargetAtTime(engineVol, now, 0.05);
 
     if (this.vehTurboOsc && this.vehTurboGain) {
       this.vehTurboOsc.frequency.setTargetAtTime(620 + rpm01 * 1650 + throttle01 * 420, now, 0.08);
-      const turboVol = !this.muted && isDiesel ? Math.max(0, (rpm01 - 0.25) * throttle01 * 0.045) : 0;
+      const turboVol = !this.muted && isDiesel && !isBike ? Math.max(0, (rpm01 - 0.25) * throttle01 * 0.045) : 0;
       this.vehTurboGain.gain.setTargetAtTime(turboVol, now, 0.08);
     }
 

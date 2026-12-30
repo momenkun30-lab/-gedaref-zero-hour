@@ -63,7 +63,43 @@ export function buildDetailedWeaponViewModel(
   let warheadPart: THREE.Object3D | undefined;
   let muzzleLocalPos = new THREE.Vector3(0, 0.04, -0.55);
 
-  if (id === 'pistol') {
+  if (id === 'fists') {
+    // First-person unarmed tactical gloved hands ("قبضة")
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x3b3328, roughness: 0.85, metalness: 0.08 });
+    const knuckleMat = new THREE.MeshStandardMaterial({ color: 0x24201a, roughness: 0.65, metalness: 0.25 });
+    const forearmMat = new THREE.MeshStandardMaterial({ color: 0xa48c68, roughness: 0.9, metalness: 0.02 });
+    const rightHand = new THREE.Group();
+    rightHand.position.set(0.03, -0.03, -0.06);
+    const rFist = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.09, 0.11), gloveMat);
+    rFist.rotation.set(0.15, -0.1, 0.08);
+    rightHand.add(rFist);
+    const rKnuckle = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.026, 0.03), knuckleMat);
+    rKnuckle.position.set(0, 0.022, -0.052);
+    rightHand.add(rKnuckle);
+    const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.075, 0.26), forearmMat);
+    rArm.position.set(0.025, -0.045, 0.14);
+    rArm.rotation.set(0.18, -0.12, 0);
+    rightHand.add(rArm);
+
+    const leftHand = new THREE.Group();
+    leftHand.position.set(-0.34, -0.06, -0.12);
+    const lFist = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.088, 0.105), gloveMat);
+    lFist.rotation.set(0.18, 0.16, -0.12);
+    leftHand.add(lFist);
+    const lKnuckle = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.025, 0.03), knuckleMat);
+    lKnuckle.position.set(0, 0.022, -0.05);
+    leftHand.add(lKnuckle);
+    const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.072, 0.26), forearmMat);
+    lArm.position.set(-0.028, -0.045, 0.14);
+    lArm.rotation.set(0.2, 0.16, 0);
+    leftHand.add(lArm);
+
+    group.add(rightHand, leftHand);
+    slideOrBolt = rightHand;
+    magPart = leftHand;
+    muzzleLocalPos = new THREE.Vector3(0, 0, -0.35);
+    muzzleFlash.visible = false;
+  } else if (id === 'pistol') {
     // 9mm Tactical Pistol (Image 8 top row!)
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.048, 0.28), polymerMat);
     frame.position.set(0, -0.015, -0.06);
@@ -300,6 +336,23 @@ export function animateDetailedWeaponReload(
   recoil01: number,
 ): void {
   const p = Math.max(0, Math.min(1, progress01));
+  if (id === 'fists') {
+    // Punch swing animation: drive right fist briskly forward & pull left guard back
+    const rPunch = Math.max(0, recoil01);
+    vm.slideOrBolt.position.set(
+      vm.baseBoltPos.x - rPunch * 0.16,
+      vm.baseBoltPos.y + rPunch * 0.07,
+      vm.baseBoltPos.z - rPunch * 0.28,
+    );
+    vm.slideOrBolt.rotation.set(-rPunch * 0.35, -rPunch * 0.25, rPunch * 0.4);
+    vm.magPart.position.set(
+      vm.baseMagPos.x,
+      vm.baseMagPos.y - rPunch * 0.03,
+      vm.baseMagPos.z + rPunch * 0.09,
+    );
+    vm.group.rotation.set(rPunch * 0.06, rPunch * 0.08, 0);
+    return;
+  }
   if (p <= 0) {
     // Normal firing recoil cycle
     vm.magPart.position.copy(vm.baseMagPos);

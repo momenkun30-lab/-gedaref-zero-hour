@@ -435,6 +435,7 @@ export function buildEnemySoldierRig(texPack: ProceduralTexturePack): SoldierRig
   root.add(shadow);
 
   const heldWeapons: Record<WeaponId, THREE.Group> = {
+    fists: new THREE.Group(),
     pistol: pistolPlaceholder,
     rifle: ak,
     rpg: rpgPlaceholder,

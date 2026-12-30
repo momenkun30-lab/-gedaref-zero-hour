@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { Backpack, Car, Crosshair, Plane, RefreshCw, Shield, Target } from 'lucide-react';
-import { ARABIC_LABELS, type WeaponId } from '../game/worldLayout';
+import { Backpack, Car, Crosshair, Hand, Plane, RefreshCw, Shield, Target } from 'lucide-react';
+import { ARABIC_LABELS, WEAPONS, type WeaponId } from '../game/worldLayout';
 import { TraversalMode } from '../game/engine';
 
 interface TouchControlsProps {
@@ -133,18 +133,23 @@ export function TouchControls(props: TouchControlsProps) {
   };
 
   const handleLookStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (lookPointerId.current !== null) return;
+    if (lookPointerId.current !== null || e.pointerId === stickPointerId.current) return;
     lookPointerId.current = e.pointerId;
     lookLast.current = { x: e.clientX, y: e.clientY };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore capture failure on synthetic pointers */
+    }
   };
 
   const handleLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerId.current !== e.pointerId || !lookLast.current) return;
     const dx = e.clientX - lookLast.current.x;
     const dy = e.clientY - lookLast.current.y;
+    if (dx === 0 && dy === 0) return;
     lookLast.current = { x: e.clientX, y: e.clientY };
-    props.onLook(dx * 1.4, dy * 1.4);
+    props.onLook(dx * 2.15, dy * 1.85);
   };
 
   const handleLookEnd = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -153,52 +158,71 @@ export function TouchControls(props: TouchControlsProps) {
     lookLast.current = null;
   };
 
+  // Prevent mobile tap drop / double-fire between pointerDown & click
+  const lastTapRef = useRef<Record<string, number>>({});
+  const guardedTap = (key: string, fn: () => void) => {
+    const now = performance.now();
+    if (now - (lastTapRef.current[key] ?? 0) < 280) return;
+    lastTapRef.current[key] = now;
+    fn();
+  };
+
   const inJet = props.traversal === 'jet';
+  const activeWeapon = props.weaponId ? WEAPONS[props.weaponId] : WEAPONS.rifle;
 
   return (
     <div dir="ltr" data-testid="touch-controls" className="pointer-events-none fixed inset-0 z-20 select-none">
-      {/* Right half translucent drag-look area */}
+      {/* Full playfield background drag-look surface (z-0, sits strictly behind all buttons) */}
       <div
         aria-label="منطقة النظر"
-        className="pointer-events-auto absolute right-0 top-[120px] bottom-[210px] w-[52%] touch-none"
+        className="pointer-events-auto absolute inset-0 z-0 touch-none"
         onPointerDown={handleLookStart}
         onPointerMove={handleLookMove}
         onPointerUp={handleLookEnd}
         onPointerCancel={handleLookEnd}
+        onLostPointerCapture={handleLookEnd}
       />
 
-      {/* RIGHT-MIDDLE CONTEXTUAL ROW: Vehicle | Drone (FPV) | Plane (matches reference e550f2ed.jpg) */}
+      {/* RIGHT-MIDDLE CONTEXTUAL ROW: Vehicle | Drone (FPV) | Plane (clear below ammo pill & above ADS on landscape phones!) */}
       {!inJet && (
-        <div className="pointer-events-auto fixed right-3 top-[40%] flex -translate-y-1/2 items-center gap-2.5 sm:right-5">
+        <div className="pointer-events-auto fixed right-3 top-[104px] z-20 flex -translate-y-1/2 items-center gap-2 sm:right-5 sm:gap-2.5 lg:top-[38%]">
           <button
             type="button"
+            data-testid="touch-mount-vehicle"
             aria-label="ركوب مركبة"
-            onClick={props.onInteract}
-            className={`${CIRCLE_ICON_BTN} h-12 w-12 flex-col gap-0.5 sm:h-14 sm:w-14 ${
-              props.nearVehicle ? 'border-[#fbbf24] bg-[#78350f]/65 text-[#fef3c7]' : ''
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              guardedTap('interact', props.onInteract);
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              guardedTap('interact', props.onInteract);
+            }}
+            className={`${CIRCLE_ICON_BTN} h-11 w-11 flex-col gap-0.5 touch-none lg:h-14 lg:w-14 ${
+              props.nearVehicle ? 'border-[#fbbf24] bg-[#78350f]/75 text-[#fef3c7] ring-2 ring-[#fbbf24]/50' : ''
             }`}
           >
-            <Car className="h-5 w-5 sm:h-6 sm:w-6" />
+            <Car className="h-5 w-5 lg:h-6 lg:w-6" />
           </button>
           <button
             type="button"
             aria-label="تشغيل الدرون"
             onClick={() => (props.onOpenDrone ? props.onOpenDrone() : props.onInteract())}
-            className={`${CIRCLE_ICON_BTN} h-12 w-12 sm:h-14 sm:w-14 ${
+            className={`${CIRCLE_ICON_BTN} h-11 w-11 lg:h-14 lg:w-14 ${
               props.nearDrone ? 'border-[#34d399] bg-[#064e3b]/65 text-[#a7f3d0]' : ''
             }`}
           >
-            <DroneSvgIcon className="h-5 w-5 sm:h-6 sm:w-6" />
+            <DroneSvgIcon className="h-5 w-5 lg:h-6 lg:w-6" />
           </button>
           <button
             type="button"
             aria-label="ركوب الطائرة"
             onClick={props.onBoardJet}
-            className={`${CIRCLE_ICON_BTN} h-12 w-12 sm:h-14 sm:w-14 ${
+            className={`${CIRCLE_ICON_BTN} h-11 w-11 lg:h-14 lg:w-14 ${
               props.nearJet ? 'border-[#38bdf8] bg-[#0c4a6e]/65 text-[#e0f2fe]' : ''
             }`}
           >
-            <Plane className="h-5 w-5 sm:h-6 sm:w-6" />
+            <Plane className="h-5 w-5 lg:h-6 lg:w-6" />
           </button>
         </div>
       )}
@@ -214,25 +238,31 @@ export function TouchControls(props: TouchControlsProps) {
           }}
           onPointerUp={() => props.onFireChange(false)}
           onPointerCancel={() => props.onFireChange(false)}
-          style={{ left: 'calc(1.1rem + env(safe-area-inset-left, 0px))', bottom: '12.5rem' }}
-          className={`${CIRCLE_ICON_BTN} pointer-events-auto fixed h-14 w-14 touch-none border-white/65 sm:h-16 sm:w-16`}
+          style={{
+            left: 'calc(0.95rem + env(safe-area-inset-left, 0px))',
+            bottom: 'calc(9.5rem + env(safe-area-inset-bottom, 0px))',
+          }}
+          className={`${CIRCLE_ICON_BTN} pointer-events-auto fixed z-20 h-12 w-12 touch-none border-white/65 sm:h-14 sm:w-14`}
         >
-          <BulletIcon className="h-7 w-7 sm:h-8 sm:w-8" />
+          <BulletIcon className="h-6 w-6 sm:h-7 sm:w-7" />
         </button>
       )}
 
       {/* BOTTOM-LEFT: 360° Virtual Thumbstick with Running-Man Sprint Icon */}
       <div
         aria-label="عصا الحركة"
-        onPointerDown={handleStickStart}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          handleStickStart(e);
+        }}
         onPointerMove={handleStickMove}
         onPointerUp={handleStickEnd}
         onPointerCancel={handleStickEnd}
         style={{
-          bottom: 'calc(4.6rem + env(safe-area-inset-bottom, 0px))',
-          left: 'calc(4.4rem + env(safe-area-inset-left, 0px))',
+          bottom: 'calc(4.7rem + env(safe-area-inset-bottom, 0px))',
+          left: 'calc(5.2rem + env(safe-area-inset-left, 0px))',
         }}
-        className="pointer-events-auto fixed flex h-24 w-24 touch-none items-center justify-center rounded-full border-2 border-white/35 bg-[#12100c]/32 shadow-lg sm:h-28 sm:w-28"
+        className="pointer-events-auto fixed z-20 flex h-24 w-24 touch-none items-center justify-center rounded-full border-2 border-white/35 bg-[#12100c]/32 shadow-lg sm:h-28 sm:w-28"
       >
         <div className="pointer-events-none absolute inset-2 rounded-full border border-white/20" />
         <div
@@ -243,18 +273,31 @@ export function TouchControls(props: TouchControlsProps) {
         </div>
       </div>
 
-      {/* BOTTOM-LEFT CORNER: Backpack / Equipment Button */}
+      {/* BOTTOM-LEFT CORNER: Reliable Weapon Switch Button (displays active weapon name including قبضة!) */}
       <button
         type="button"
+        data-testid="touch-switch-weapon"
         aria-label="تبديل السلاح"
-        onClick={() => props.onSwitchWeapon()}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          guardedTap('switchWeapon', () => props.onSwitchWeapon());
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          guardedTap('switchWeapon', () => props.onSwitchWeapon());
+        }}
         style={{
           bottom: 'calc(0.9rem + env(safe-area-inset-bottom, 0px))',
           left: 'calc(1.1rem + env(safe-area-inset-left, 0px))',
         }}
-        className={`${CIRCLE_ICON_BTN} pointer-events-auto fixed h-12 w-12 sm:h-14 sm:w-14`}
+        className={`${CIRCLE_ICON_BTN} pointer-events-auto fixed z-20 h-13 w-13 flex-col gap-0.5 touch-none border-amber-200/70 sm:h-14 sm:w-14`}
       >
-        <Backpack className="h-5 w-5 sm:h-6 sm:w-6" />
+        {props.weaponId === 'fists' ? (
+          <Hand className="h-4 w-4 text-amber-200 sm:h-5 sm:w-5" />
+        ) : (
+          <Backpack className="h-4 w-4 sm:h-5 sm:w-5" />
+        )}
+        <span className="text-[9px] font-black leading-none text-amber-200">{activeWeapon.nameAr}</span>
       </button>
 
       {/* BOTTOM-RIGHT: PUBG Mobile Action Cluster (Big Fire, Scope, Jump, Crouch, Prone, Weapon Wheel + Reload) */}
@@ -263,7 +306,7 @@ export function TouchControls(props: TouchControlsProps) {
           bottom: 'calc(0.85rem + env(safe-area-inset-bottom, 0px))',
           right: 'calc(0.85rem + env(safe-area-inset-right, 0px))',
         }}
-        className="pointer-events-auto fixed h-[215px] w-[265px] touch-none sm:h-[240px] sm:w-[295px]"
+        className="pointer-events-auto fixed z-20 h-[215px] w-[265px] touch-none lg:h-[240px] lg:w-[295px]"
       >
         {inJet ? (
           <div className="flex h-full flex-col items-end justify-end gap-2.5">
@@ -361,14 +404,21 @@ export function TouchControls(props: TouchControlsProps) {
               <BulletIcon className="h-10 w-10 sm:h-11 sm:w-11" />
             </button>
 
-            {/* CURVED WEAPON WHEEL ARC (Rifle / Pistol / RPG / Reload) */}
-            <div className="absolute bottom-0 left-0 flex h-[112px] w-[112px] items-center justify-center rounded-full border-2 border-white/35 bg-[#12100c]/45 shadow-lg sm:h-[124px] sm:w-[124px]">
+            {/* CURVED WEAPON WHEEL ARC (Rifle / Pistol / RPG / Fists / Reload) */}
+            <div className="absolute bottom-0 left-0 flex h-[118px] w-[118px] items-center justify-center rounded-full border-2 border-white/35 bg-[#12100c]/48 shadow-lg sm:h-[128px] sm:w-[128px]">
               {/* Top: Rifle */}
               <button
                 type="button"
                 aria-label="رشاش"
-                onClick={() => props.onSwitchWeapon('rifle')}
-                className={`absolute top-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-rifle', () => props.onSwitchWeapon('rifle'));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-rifle', () => props.onSwitchWeapon('rifle'));
+                }}
+                className={`absolute top-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
                   props.weaponId === 'rifle' ? 'bg-amber-400 text-black' : 'text-white/90'
                 }`}
               >
@@ -378,8 +428,15 @@ export function TouchControls(props: TouchControlsProps) {
               <button
                 type="button"
                 aria-label="مسدس"
-                onClick={() => props.onSwitchWeapon('pistol')}
-                className={`absolute right-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-pistol', () => props.onSwitchWeapon('pistol'));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-pistol', () => props.onSwitchWeapon('pistol'));
+                }}
+                className={`absolute right-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
                   props.weaponId === 'pistol' ? 'bg-amber-400 text-black' : 'text-white/90'
                 }`}
               >
@@ -389,21 +446,54 @@ export function TouchControls(props: TouchControlsProps) {
               <button
                 type="button"
                 aria-label="بازوكا"
-                onClick={() => props.onSwitchWeapon('rpg')}
-                className={`absolute left-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-rpg', () => props.onSwitchWeapon('rpg'));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-rpg', () => props.onSwitchWeapon('rpg'));
+                }}
+                className={`absolute left-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${
                   props.weaponId === 'rpg' ? 'bg-amber-400 text-black' : 'text-white/90'
                 }`}
               >
                 بازوكا
               </button>
-              {/* Bottom-center: Reload Icon */}
+              {/* Bottom: Unarmed Fists (قبضة) */}
+              <button
+                type="button"
+                data-testid="wheel-fists"
+                aria-label="قبضة"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-fists', () => props.onSwitchWeapon('fists'));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guardedTap('w-fists', () => props.onSwitchWeapon('fists'));
+                }}
+                className={`absolute bottom-1 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                  props.weaponId === 'fists' ? 'bg-amber-400 text-black' : 'text-white/90'
+                }`}
+              >
+                قبضة
+              </button>
+              {/* Center: Reload Icon */}
               <button
                 type="button"
                 aria-label={ARABIC_LABELS.touch.reload}
-                onClick={props.onReload}
-                className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-white/65 bg-slate-900/75 text-white active:scale-90"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  guardedTap('reload', props.onReload);
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  guardedTap('reload', props.onReload);
+                }}
+                className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white/65 bg-slate-900/75 text-white active:scale-90"
               >
-                <RefreshCw className="h-5 w-5" />
+                <RefreshCw className="h-4 w-4" />
               </button>
             </div>
           </>
