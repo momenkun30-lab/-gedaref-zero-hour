@@ -39,7 +39,6 @@ import { createTexturePack, ProceduralTexturePack, setProceduralTextureMaxDim } 
 import { SoundEngine } from './audio';
 import {
   buildAnimatedFlagpole,
-  buildFighterJet,
   buildGatehouse,
   buildPickupTechnical,
   buildQuonsetHangar,
@@ -54,14 +53,12 @@ import {
 } from './models';
 import {
   buildEnemy6x6Rig,
-  buildEnemyFighterJet,
 } from './enemyModels';
 import {
   buildDestructibleSchool,
   buildDroneLaunchPad,
   buildHowitzerCannon,
   buildMlrsTruck,
-  buildTacticalDrone,
   type DroneRig,
   type HowitzerRig,
   type MlrsRig,
@@ -80,6 +77,15 @@ import { buildChieftainTankRig } from './chieftainTankModel';
 import { buildGlbMrapRig } from './mrapGlbModel';
 import { buildKskOperatorRig } from './kskOperatorModel';
 import { buildSandSoldierRig } from './sandSoldierModel';
+import { buildJetGlbRig, type JetGlbRig } from './jetGlbModel';
+import { buildMohajerOrTacticalDrone, type UpgradedDroneRig } from './mohajerDroneModel';
+import {
+  cycleHardpointIndex,
+  stepDroneTakeoffRoll,
+  stepJetAero,
+  type DroneTakeoffPhase,
+  type JetModelVariant,
+} from './aircraftSystems';
 import {
   buildGedarefTechnicalRig,
   buildWarehouseMrapRig,
@@ -186,6 +192,10 @@ export interface HudSnapshot {
   droneZ: number;
   droneTargetDistM: number;
   droneMissilesLeft: number;
+  droneTakeoffPhase: DroneTakeoffPhase;
+  jetAirborne: boolean;
+  jetGearDown: boolean;
+  jetProfile: JetModelVariant;
   squadMenuOpen: boolean;
   squadOrder: SquadOrderId;
   squadCount: number;
@@ -214,6 +224,12 @@ interface DrivableEntity {
   rig?: VehicleRig;
   physics?: VehiclePhysicsState;
   afterburner?: THREE.Mesh;
+  jetRig?: JetGlbRig;
+  jetProfile?: JetModelVariant;
+  jetGearDown?: boolean;
+  jetGearProgress?: number;
+  jetHardpointIdx?: number;
+  jetAirborne?: boolean;
   worldX: number;
   worldY: number;
   worldZ: number;
@@ -622,6 +638,10 @@ export class AlQadarifEngine {
   private droneOrbitAngle = 0;
   private droneMissilesLeft = 4;
   private droneActive = false;
+  private droneTakeoffPhase: DroneTakeoffPhase = 'parked';
+  private droneGroundSpeed = 0;
+  private droneObliqueCam!: THREE.PerspectiveCamera;
+  private jetTouchThrottleDelta = 0;
   private squadMenuOpen = false;
   private squadOrder: SquadOrderId = 'hold';
   private squadGuardX = INITIAL_SPAWN.x;
@@ -670,6 +690,7 @@ export class AlQadarifEngine {
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(68, w / h, 0.08, 9500);
+    this.droneObliqueCam = new THREE.PerspectiveCamera(62, Math.max(1.2, w / Math.max(1, h * 0.36)), 0.5, 9500);
     this.scene.add(this.camera);
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
@@ -2317,33 +2338,40 @@ export class AlQadarifEngine {
     });
     this.registerBuilding(atc);
 
-    // Parked Flyable Fighter Jets ready for boarding (distinct stealth gunmetal twin-tail enemy jet!)
-    for (let j = 0; j < 2; j++) {
-      const jx = air.x + (isFriendly ? 140 + j * 45 : -140 - j * 45);
-      const jz = air.z + (j === 0 ? 0 : isFriendly ? 32 : -32);
-      const builtJet = isFriendly
-        ? buildFighterJet(this.texPack, faction)
-        : buildEnemyFighterJet(this.texPack);
+    // Parked Real GLB Fighter Jets resting flush on asphalt apron (3 jets at friendly base: F-15E, F-2A, Su-57 slot!)
+    const jetLineup: JetModelVariant[] = isFriendly ? ['f15e', 'f2a', 'su57'] : ['f15e', 'f2a'];
+    for (let j = 0; j < jetLineup.length; j++) {
+      const variant = jetLineup[j];
+      const jx = air.x + (isFriendly ? 128 + j * 38 : -136 - j * 42);
+      const jz = air.z + (j === 0 ? -12 : j === 1 ? 26 : -48) * (isFriendly ? 1 : -1);
+      const groundY = sampleDriveSurfaceHeight(jx, jz).y;
+      const jetRig = buildJetGlbRig(this.texPack, variant, !isFriendly);
       const jetYaw = isFriendly ? -Math.PI / 2 : Math.PI / 2;
-      builtJet.group.position.set(jx, 0.12, jz);
-      builtJet.group.rotation.y = jetYaw;
-      this.worldGroup.add(builtJet.group);
+      jetRig.group.position.set(jx, groundY, jz);
+      jetRig.group.rotation.y = jetYaw;
+      this.worldGroup.add(jetRig.group);
       this.vehicles.push({
-        id: `${air.id}-jet-${j}`,
+        id: `${air.id}-jet-${variant}-${j}`,
         kind: 'jet',
         faction,
-        mesh: builtJet.group,
-        afterburner: builtJet.afterburner,
+        mesh: jetRig.group,
+        afterburner: jetRig.afterburner,
+        jetRig,
+        jetProfile: variant,
+        jetGearDown: true,
+        jetGearProgress: 1,
+        jetHardpointIdx: 0,
+        jetAirborne: false,
         worldX: jx,
-        worldY: 0.12,
+        worldY: groundY,
         worldZ: jz,
         yaw: jetYaw,
         pitch: 0,
         roll: 0,
         speed: 0,
         throttle: 0,
-        hp: 260,
-        maxHp: 260,
+        hp: variant === 'su57' ? 300 : variant === 'f15e' ? 280 : 240,
+        maxHp: variant === 'su57' ? 300 : variant === 'f15e' ? 280 : 240,
         destroyed: false,
         crashState: 'flying',
         crashTimer: 0,
@@ -4747,7 +4775,21 @@ export class AlQadarifEngine {
   public touchThrottle(delta: number): void {
     if (this.traversal === 'jet' && this.activeVehicle) {
       this.activeVehicle.throttle = Math.max(0, Math.min(1, this.activeVehicle.throttle + delta));
+      this.emitSnapshot();
     }
+  }
+
+  public setJetThrottleHold(delta: number): void {
+    this.jetTouchThrottleDelta = Math.max(-1, Math.min(1, delta));
+  }
+
+  public toggleJetGear(): void {
+    if (this.traversal !== 'jet' || !this.activeVehicle) return;
+    const next = !(this.activeVehicle.jetGearDown ?? true);
+    this.activeVehicle.jetGearDown = next;
+    this.sound.playRadioSquelch();
+    this.notify(next ? 'تم إنزال عجلات الهبوط' : 'تم طي عجلات الهبوط');
+    this.emitSnapshot();
   }
 
   public setVehicleSteer(value: number): void {
@@ -5003,31 +5045,40 @@ export class AlQadarifEngine {
 
   public fireJetMissile(): void {
     if (this.traversal !== 'jet' || !this.activeVehicle) return;
+    const jet = this.activeVehicle;
     this.sound.playRpgLaunch();
-    const fwd = new THREE.Vector3(0, 0, -1).applyEuler(
-      new THREE.Euler(this.activeVehicle.pitch, this.activeVehicle.yaw, this.activeVehicle.roll, 'YXZ'),
-    );
-    const start = new THREE.Vector3(
-      this.activeVehicle.worldX + fwd.x * 8,
-      this.activeVehicle.worldY + 1.5,
-      this.activeVehicle.worldZ + fwd.z * 8,
-    );
+    const euler = new THREE.Euler(jet.pitch, jet.yaw, jet.roll, 'YXZ');
+    const fwd = new THREE.Vector3(0, 0, -1).applyEuler(euler).normalize();
+    // Alternate launch across real under-wing / pylon hardpoints!
+    const hardpoints = jet.jetRig?.hardpoints;
+    let start: THREE.Vector3;
+    if (hardpoints && hardpoints.length > 0) {
+      const { launchIdx, nextIdx } = cycleHardpointIndex(jet.jetHardpointIdx ?? 0, hardpoints.length);
+      jet.jetHardpointIdx = nextIdx;
+      const localHp = hardpoints[launchIdx].clone().applyEuler(euler);
+      start = new THREE.Vector3(jet.worldX + localHp.x, jet.worldY + localHp.y, jet.worldZ + localHp.z);
+    } else {
+      start = new THREE.Vector3(jet.worldX + fwd.x * 8, jet.worldY + 1.5, jet.worldZ + fwd.z * 8);
+    }
     const mMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.22, 2.2, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffc857 }),
+      new THREE.CylinderGeometry(0.14, 0.2, 2.5, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffd166 }),
     );
     mMesh.rotation.x = Math.PI / 2;
     mMesh.position.copy(start);
-    mMesh.lookAt(start.x + fwd.x * 10, start.y + fwd.y * 10, start.z + fwd.z * 10);
+    mMesh.lookAt(start.x + fwd.x * 14, start.y + fwd.y * 14, start.z + fwd.z * 14);
     this.worldGroup.add(mMesh);
+    // Launch smoke & flash puff directly from the firing wing pylon
+    this._tmpVec3B.set(start.x - this.originX, start.y, start.z - this.originZ);
+    this.destruction.spawnParticles(this._tmpVec3B, 6, 0xfff3c4, 10, 0.35);
     this.missiles.push({
       mesh: mMesh,
       worldPos: start,
-      vel: fwd.multiplyScalar(210),
-      life: 6.0,
+      vel: fwd.multiplyScalar(235),
+      life: 6.5,
       isArtillery: true,
     });
-    this.trauma = Math.min(1, this.trauma + 0.35);
+    this.trauma = Math.min(1, this.trauma + 0.28);
   }
 
   public ejectParachute(): void {
@@ -5922,7 +5973,37 @@ export class AlQadarifEngine {
         }
       }
 
-      if (this.composer && useHeavy) {
+      if (this.tabletOpen && this.droneCameraActive) {
+        // Split Dual-Angle Drone Rendering:
+        // Bottom 64%: belly optical downward gimbal camera (`this.camera`)
+        // Top 36%: angled oblique forward-left aerial camera (`this.droneObliqueCam`)
+        const w = Math.max(1, this.renderer.domElement.clientWidth || window.innerWidth);
+        const h = Math.max(1, this.renderer.domElement.clientHeight || window.innerHeight);
+        const hBottom = Math.round(h * 0.64);
+        const hTop = Math.max(1, h - hBottom);
+
+        this.renderer.setRenderTarget(null);
+        this.renderer.setScissorTest(true);
+
+        // Bottom viewport: main downward gimbal camera
+        this.camera.aspect = w / Math.max(1, hBottom);
+        this.camera.updateProjectionMatrix();
+        this.renderer.setViewport(0, 0, w, hBottom);
+        this.renderer.setScissor(0, 0, w, hBottom);
+        this.renderer.render(this.scene, this.camera);
+
+        // Top viewport: oblique side-angled overview showing horizon & flight corridor
+        this.droneObliqueCam.aspect = w / Math.max(1, hTop);
+        this.droneObliqueCam.updateProjectionMatrix();
+        this.renderer.setViewport(0, hBottom, w, hTop);
+        this.renderer.setScissor(0, hBottom, w, hTop);
+        this.renderer.render(this.scene, this.droneObliqueCam);
+
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, w, h);
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+      } else if (this.composer && useHeavy) {
         try {
           this.composer.render();
         } catch {
@@ -6240,6 +6321,21 @@ export class AlQadarifEngine {
       } else {
         this.droneTargetDistM = 1800;
       }
+      // Position top oblique aerial overview camera slightly left/rear/above looking forward-down
+      const sideX = Math.cos(this.droneYaw) * 14;
+      const sideZ = -Math.sin(this.droneYaw) * 14;
+      const backX = Math.sin(this.droneYaw) * 18;
+      const backZ = Math.cos(this.droneYaw) * 18;
+      this.droneObliqueCam.position.set(
+        this.droneWorldX - this.originX + sideX + backX,
+        this.droneWorldY + 11,
+        this.droneWorldZ - this.originZ + sideZ + backZ,
+      );
+      this.droneObliqueCam.lookAt(
+        this.droneWorldX - this.originX - Math.sin(this.droneYaw) * 42,
+        Math.max(getGroundHeight(this.droneWorldX, this.droneWorldZ), this.droneWorldY - 14),
+        this.droneWorldZ - this.originZ - Math.cos(this.droneYaw) * 42,
+      );
       return;
     }
 
@@ -6394,18 +6490,47 @@ export class AlQadarifEngine {
   private updateJetFlight(dt: number): void {
     const jet = this.activeVehicle;
     if (!jet) return;
-    if (this.keys.has('Space')) jet.throttle = Math.min(1, jet.throttle + dt * 0.55);
-    if (this.keys.has('ControlLeft') || this.keys.has('ShiftLeft')) jet.throttle = Math.max(0, jet.throttle - dt * 0.55);
+    const variant: JetModelVariant = jet.jetProfile ?? 'f15e';
 
-    const turnInput = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - this.touchMove.x;
-    const pitchInput = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) + this.touchMove.y;
+    const kbThrottle =
+      (this.keys.has('Space') ? 1 : 0) -
+      (this.keys.has('ControlLeft') || this.keys.has('ShiftLeft') ? 1 : 0);
+    const throttleDelta = kbThrottle !== 0 ? kbThrottle : this.jetTouchThrottleDelta;
+    const turnInput =
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      this.touchMove.x;
+    const pitchInput =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
+      this.touchMove.y;
 
-    jet.yaw += turnInput * dt * 1.15;
-    jet.pitch = THREE.MathUtils.clamp(jet.pitch + pitchInput * dt * 0.72, -0.58, 0.58);
-    jet.roll = THREE.MathUtils.damp(jet.roll, turnInput * 0.65, 6, dt);
+    const groundY = sampleDriveSurfaceHeight(jet.worldX, jet.worldZ).y;
+    const altAboveGround = Math.max(0, jet.worldY - groundY);
 
-    const targetSpeed = 12 + jet.throttle * 180;
-    jet.speed = THREE.MathUtils.damp(jet.speed, targetSpeed, 2.2, dt);
+    const aero = stepJetAero({
+      variant,
+      throttle: jet.throttle,
+      speed: jet.speed,
+      yaw: jet.yaw,
+      pitch: jet.pitch,
+      roll: jet.roll,
+      altitudeAboveGround: altAboveGround,
+      turnInput,
+      pitchInput,
+      throttleDelta,
+      gearDown: jet.jetGearDown ?? true,
+      gearProgress: jet.jetGearProgress ?? 1,
+      dt,
+    });
+
+    jet.throttle = aero.throttle;
+    jet.speed = aero.speed;
+    jet.yaw = aero.yaw;
+    jet.pitch = aero.pitch;
+    jet.roll = aero.roll;
+    jet.jetGearProgress = aero.gearProgress;
+    jet.jetAirborne = aero.airborne;
 
     this._tmpEuler.set(jet.pitch, jet.yaw, jet.roll, 'YXZ');
     this._tmpForward.set(0, 0, -1).applyEuler(this._tmpEuler);
@@ -6413,13 +6538,9 @@ export class AlQadarifEngine {
     jet.worldY += this._tmpForward.y * jet.speed * dt;
     jet.worldZ += this._tmpForward.z * jet.speed * dt;
 
-    // Auto lift/stall protection so flight feels smooth and heroic on mobile
-    if (jet.speed > 45 && Math.abs(pitchInput) < 0.05 && jet.worldY < 16) {
-      jet.pitch = THREE.MathUtils.damp(jet.pitch, 0.14, 3, dt);
-    }
-    const groundY = getGroundHeight(jet.worldX, jet.worldZ) + 0.12;
-    if (jet.worldY < groundY) {
-      jet.worldY = groundY;
+    const nextGroundY = sampleDriveSurfaceHeight(jet.worldX, jet.worldZ).y;
+    if (jet.worldY < nextGroundY) {
+      jet.worldY = nextGroundY;
       jet.pitch = Math.max(0, jet.pitch);
     }
     jet.worldY = Math.min(820, jet.worldY);
@@ -6429,7 +6550,16 @@ export class AlQadarifEngine {
 
     jet.mesh.position.set(jet.worldX, jet.worldY, jet.worldZ);
     jet.mesh.rotation.copy(this._tmpEuler);
-    if (jet.afterburner) {
+
+    // Animate articulated retractable landing gear smoothly into fuselage bays
+    if (jet.jetRig) {
+      jet.jetRig.setGearProgress(aero.gearProgress);
+      const abVisible = jet.throttle > 0.28;
+      for (const flame of jet.jetRig.afterburners) {
+        flame.visible = abVisible;
+        flame.scale.set(0.92 + jet.throttle * 0.25, 0.92 + jet.throttle * 0.25, 0.65 + jet.throttle * 1.45);
+      }
+    } else if (jet.afterburner) {
       jet.afterburner.visible = jet.throttle > 0.3;
       jet.afterburner.scale.set(1, 0.6 + jet.throttle * 1.4, 1);
     }
@@ -6438,17 +6568,26 @@ export class AlQadarifEngine {
     this.playerY = jet.worldY;
     this.playerZ = jet.worldZ;
     this.yaw = jet.yaw;
-    this.sound.updateJetEngine(true, jet.throttle);
+    this.sound.updateJetEngine(true, jet.throttle, variant);
 
-    // Chase camera behind jet
     const lx = jet.worldX - this.originX;
     const lz = jet.worldZ - this.originZ;
-    this._tmpVec3.set(lx, jet.worldY + 5.8, lz).addScaledVector(
-      this._tmpVec3B.set(Math.sin(jet.yaw), 0.14, Math.cos(jet.yaw)),
-      24,
-    );
-    this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-8 * dt));
-    this.camera.lookAt(lx - Math.sin(jet.yaw) * 14, jet.worldY + 1.8, lz - Math.cos(jet.yaw) * 14);
+    if (!this.thirdPerson && jet.jetRig) {
+      // Native cockpit interior camera preserving GLB cock.bmp, hud.bmp, mirror.bmp, GLASS!
+      this._tmpVec3.copy(jet.jetRig.cockpitEyeOffset).applyEuler(this._tmpEuler);
+      this.camera.position.set(lx + this._tmpVec3.x, jet.worldY + this._tmpVec3.y, lz + this._tmpVec3.z);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.copy(this._tmpEuler);
+    } else {
+      // Heroic AAA banked chase camera behind fighter jet
+      const dist = variant === 'f2a' ? 21 : 25;
+      this._tmpVec3.set(lx, jet.worldY + 5.8, lz).addScaledVector(
+        this._tmpVec3B.set(Math.sin(jet.yaw), 0.14, Math.cos(jet.yaw)),
+        dist,
+      );
+      this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-8 * dt));
+      this.camera.lookAt(lx - Math.sin(jet.yaw) * 16, jet.worldY + 2.0, lz - Math.cos(jet.yaw) * 16);
+    }
   }
 
   private updateGroundVehicle(dt: number): void {
@@ -7069,6 +7208,10 @@ export class AlQadarifEngine {
       droneZ: this.droneWorldZ,
       droneTargetDistM: this.droneTargetDistM,
       droneMissilesLeft: this.droneMissilesLeft,
+      droneTakeoffPhase: this.droneTakeoffPhase,
+      jetAirborne: Boolean(this.activeVehicle?.kind === 'jet' && this.activeVehicle.jetAirborne),
+      jetGearDown: this.activeVehicle?.kind === 'jet' ? (this.activeVehicle.jetGearDown ?? true) : true,
+      jetProfile: this.activeVehicle?.kind === 'jet' ? (this.activeVehicle.jetProfile ?? 'f15e') : 'f15e',
       squadMenuOpen: this.squadMenuOpen,
       squadOrder: this.squadOrder,
       squadCount: this.soldiers.filter((s) => s.faction === 'friendly' && s.alive).length,
@@ -7121,9 +7264,19 @@ export class AlQadarifEngine {
     this.tabletOpen = true;
     this.droneChoiceOpen = false;
     this.droneCameraActive = true;
-    this.droneActive = true;
-    if (this.droneWorldY < getGroundHeight(this.droneWorldX, this.droneWorldZ) + 4) {
-      this.droneWorldY = getGroundHeight(this.droneWorldX, this.droneWorldZ) + 18;
+    if (!this.droneActive) {
+      // Trigger realistic runway rolling takeoff directly from the pad!
+      this.droneActive = true;
+      this.droneTakeoffPhase = 'rolling';
+      this.droneGroundSpeed = 0;
+      const padG = sampleDriveSurfaceHeight(this.dronePadX, this.dronePadZ).y + 0.6;
+      this.droneWorldX = this.dronePadX;
+      this.droneWorldZ = this.dronePadZ;
+      this.droneWorldY = padG;
+      this.droneYaw = -Math.PI / 2;
+      this.droneGimbalPitch = -0.24;
+      this.droneMissilesLeft = 4;
+      this.notify('بدء تسارع الإقلاع للمسيرة على المدرج...');
     }
     this.emitSnapshot();
   }
@@ -7284,7 +7437,7 @@ export class AlQadarifEngine {
     const launchPad = buildDroneLaunchPad(this.texPack, 'المسيرة التكتيكية');
     launchPad.position.set(droneX, 0, droneZ);
     this.worldGroup.add(launchPad);
-    const droneRig = buildTacticalDrone(this.texPack);
+    const droneRig: UpgradedDroneRig = buildMohajerOrTacticalDrone(this.texPack);
     const padTopFlushY = 0.18 + 0.54 * 1.55;
     droneRig.group.position.set(droneX, padTopFlushY, droneZ);
     this.worldGroup.add(droneRig.group);
@@ -7412,16 +7565,23 @@ export class AlQadarifEngine {
       });
     }
 
-    // 5. High-Altitude Enemy Stealth Twin-Tail Fighter Jet Sortie (Image 2!)
-    const airJet = buildEnemyFighterJet(this.texPack);
-    airJet.group.position.set(950, 145, -180);
-    this.worldGroup.add(airJet.group);
+    // 5. High-Altitude Enemy Fighter Jet Sortie (Real GLB with stealth enemy tint!)
+    const airJetRig = buildJetGlbRig(this.texPack, 'su57', true);
+    airJetRig.setGearProgress(0); // landing gear stowed in flight
+    airJetRig.group.position.set(950, 145, -180);
+    this.worldGroup.add(airJetRig.group);
     this.vehicles.push({
       id: 'enemy-jet-patrol-0',
       kind: 'jet',
       faction: 'enemy',
-      mesh: airJet.group,
-      afterburner: airJet.afterburner,
+      mesh: airJetRig.group,
+      afterburner: airJetRig.afterburner,
+      jetRig: airJetRig,
+      jetProfile: 'su57',
+      jetGearDown: false,
+      jetGearProgress: 0,
+      jetHardpointIdx: 0,
+      jetAirborne: true,
       worldX: 950,
       worldY: 145,
       worldZ: -180,
@@ -7647,13 +7807,16 @@ export class AlQadarifEngine {
     if (mode === 'fly') {
       if (!this.droneActive) {
         this.droneActive = true;
-        const gY = getGroundHeight(this.dronePadX, this.dronePadZ);
+        this.droneTakeoffPhase = 'rolling';
+        this.droneGroundSpeed = 0;
+        const gY = sampleDriveSurfaceHeight(this.dronePadX, this.dronePadZ).y + 0.6;
         this.droneWorldX = this.dronePadX;
         this.droneWorldZ = this.dronePadZ;
-        this.droneWorldY = Math.max(gY + 26, this.droneWorldY);
+        this.droneWorldY = gY;
         this.droneYaw = -Math.PI / 2;
-        this.droneGimbalPitch = -0.3;
+        this.droneGimbalPitch = -0.24;
         this.droneMissilesLeft = 4;
+        this.notify('بدء تسارع الإقلاع للمسيرة على المدرج...');
       }
       this.droneCameraActive = true;
       this.sound.playRadioSquelch();
@@ -7718,7 +7881,8 @@ export class AlQadarifEngine {
     if (this.droneMissilesLeft <= 0) return;
     this.droneMissilesLeft -= 1;
     this.sound.playRpgLaunch();
-    const startW = new THREE.Vector3(this.droneWorldX, this.droneWorldY - 0.8, this.droneWorldZ);
+    // Single belly missile hardpoint for the tactical UAV / Mohajer-6 drone
+    const startW = new THREE.Vector3(this.droneWorldX, this.droneWorldY - 0.55, this.droneWorldZ);
     const euler = new THREE.Euler(this.droneGimbalPitch, this.droneYaw, 0, 'YXZ');
     const dir = new THREE.Vector3(0, 0, -1).applyEuler(euler).normalize();
     const targetW = startW.clone().addScaledVector(dir, Math.max(40, Math.min(800, this.droneTargetDistM)));
@@ -7994,7 +8158,26 @@ export class AlQadarifEngine {
         for (const m of st.droneRig.navLedMats) m.emissiveIntensity = this.droneActive ? blink : 0.85;
 
         if (this.droneActive) {
-          if (this.droneCameraActive && this.tabletOpen) {
+          if (this.droneTakeoffPhase === 'rolling') {
+            // Smooth runway rolling takeoff before handing full cruise flight to the pilot
+            const gY = sampleDriveSurfaceHeight(this.droneWorldX, this.droneWorldZ).y;
+            const out = stepDroneTakeoffRoll({
+              phase: this.droneTakeoffPhase,
+              groundSpeed: this.droneGroundSpeed,
+              altitudeAboveGround: Math.max(0, this.droneWorldY - gY),
+              targetCruiseAlt: 34,
+              dt,
+            });
+            this.droneTakeoffPhase = out.phase;
+            this.droneGroundSpeed = out.groundSpeed;
+            this.droneWorldX += -Math.sin(this.droneYaw) * out.forwardDistDelta;
+            this.droneWorldZ += -Math.cos(this.droneYaw) * out.forwardDistDelta;
+            this.droneWorldY = sampleDriveSurfaceHeight(this.droneWorldX, this.droneWorldZ).y + out.altitudeAboveGround;
+            this.dronePitchBank = THREE.MathUtils.damp(this.dronePitchBank, out.pitchRad, 5, dt);
+            this.droneRollBank = THREE.MathUtils.damp(this.droneRollBank, 0, 7, dt);
+            this.droneSpeedKmh = out.groundSpeed * 3.6;
+            this.sound.updateDroneAudio(true, 0.72 + (out.groundSpeed / 28) * 0.25);
+          } else if (this.droneCameraActive && this.tabletOpen) {
             const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
             const kbRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
             const kbClimb = (this.keys.has('Space') || this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('ShiftLeft') || this.keys.has('KeyQ') ? 1 : 0);

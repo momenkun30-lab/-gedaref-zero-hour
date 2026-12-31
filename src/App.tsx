@@ -100,6 +100,10 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   droneZ: INITIAL_SPAWN.z + 36,
   droneTargetDistM: 120,
   droneMissilesLeft: 4,
+  droneTakeoffPhase: 'parked',
+  jetAirborne: false,
+  jetGearDown: true,
+  jetProfile: 'f15e',
   squadMenuOpen: false,
   squadOrder: 'hold',
   squadCount: 5,
@@ -639,6 +643,10 @@ export default function App() {
             onOpenDrone={() => engineRef.current?.openDroneFpvDirect()}
             onTogglePerspective={() => engineRef.current?.togglePerspective()}
             onThrottle={(d) => engineRef.current?.touchThrottle(d)}
+            onThrottleHold={(d) => engineRef.current?.setJetThrottleHold(d)}
+            jetAirborne={snap.jetAirborne}
+            jetGearDown={snap.jetGearDown}
+            onToggleGear={() => engineRef.current?.toggleJetGear()}
             onMissile={() => engineRef.current?.fireJetMissile()}
             onParachute={() => engineRef.current?.ejectParachute()}
           />

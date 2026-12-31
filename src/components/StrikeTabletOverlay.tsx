@@ -344,6 +344,19 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
             backgroundImage: 'repeating-linear-gradient(0deg, rgba(0,0,0,0.35) 0px, rgba(0,0,0,0.35) 1px, transparent 1px, transparent 4px)',
           }}
         />
+        {/* Dual-angle split viewport divider (top 36% oblique aerial, bottom 64% belly optical gimbal) */}
+        <div
+          className="pointer-events-none fixed left-0 right-0 z-[5] border-t border-white/50"
+          style={{ top: '36%' }}
+        >
+          <span className="absolute -top-5 right-3 rounded bg-black/55 px-1.5 py-0.5 text-[9px] font-bold text-amber-100/90">
+            منظور جوي مائل
+          </span>
+          <span className="absolute top-1 right-3 rounded bg-black/55 px-1.5 py-0.5 text-[9px] font-bold text-teal-200/90">
+            كاميرا البطن البصرية
+          </span>
+        </div>
+
         {/* Tactical corner brackets */}
         <div className={`pointer-events-none fixed left-4 top-4 h-7 w-7 border-l-2 border-t-2 ${bracketBorder}`} />
         <div className={`pointer-events-none fixed right-4 top-4 h-7 w-7 border-r-2 border-t-2 ${bracketBorder}`} />

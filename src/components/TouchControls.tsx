@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Backpack, Car, Crosshair, Hand, Plane, RefreshCw, Shield, Target } from 'lucide-react';
+import { Backpack, Car, ChevronDown, ChevronUp, Crosshair, Eye, Hand, Plane, RefreshCw, Shield, Target } from 'lucide-react';
 import { ARABIC_LABELS, WEAPONS, type WeaponId } from '../game/worldLayout';
 import { TraversalMode } from '../game/engine';
 
@@ -27,6 +27,10 @@ interface TouchControlsProps {
   onOpenDrone?: () => void;
   onTogglePerspective: () => void;
   onThrottle: (delta: number) => void;
+  onThrottleHold?: (delta: number) => void;
+  jetAirborne?: boolean;
+  jetGearDown?: boolean;
+  onToggleGear?: () => void;
   onMissile: () => void;
   onParachute: () => void;
 }
@@ -308,41 +312,86 @@ export function TouchControls(props: TouchControlsProps) {
         className="pointer-events-auto fixed z-20 h-[215px] w-[265px] touch-none lg:h-[240px] lg:w-[295px]"
       >
         {inJet ? (
-          <div className="flex h-full flex-col items-end justify-end gap-2.5">
-            <div className="flex gap-2">
-              <button
-                type="button"
-                aria-label="دفع +"
-                onClick={() => props.onThrottle(0.2)}
-                className={`${CIRCLE_ICON_BTN} h-12 w-16 text-xs font-black text-[#5eead4]`}
-              >
-                {ARABIC_LABELS.touch.throttleUp}
-              </button>
-              <button
-                type="button"
-                aria-label="دفع -"
-                onClick={() => props.onThrottle(-0.2)}
-                className={`${CIRCLE_ICON_BTN} h-12 w-16 text-xs font-black text-[#f5d287]`}
-              >
-                {ARABIC_LABELS.touch.throttleDown}
-              </button>
-              <button
-                type="button"
-                aria-label="مظلة"
-                onClick={props.onParachute}
-                className={`${CIRCLE_ICON_BTN} h-12 w-14 border-[#38bdf8]`}
-              >
-                <Shield className="h-5 w-5 text-[#38bdf8]" />
-              </button>
-            </div>
+          <div className="relative h-full w-full">
+            {/* Unified Primary Circular Missile Button (matches main fire button style) */}
             <button
               type="button"
-              aria-label="صواريخ"
+              aria-label="إطلاق صاروخ"
               onClick={props.onMissile}
-              className={`${CIRCLE_ICON_BTN} h-16 w-16 border-[#fbbf24] bg-[#b45309]/75`}
+              className={`${CIRCLE_ICON_BTN} absolute bottom-1 right-1 h-16 w-16 border-[#fbbf24] bg-[#b45309]/70 lg:h-18 lg:w-18`}
             >
               <Target className="h-8 w-8" />
             </button>
+
+            {/* Throttle Up (circular icon, hold for smooth acceleration!) */}
+            <button
+              type="button"
+              aria-label="زيادة الدفع"
+              onPointerDown={() => {
+                props.onThrottle(0.15);
+                props.onThrottleHold?.(1);
+              }}
+              onPointerUp={() => props.onThrottleHold?.(0)}
+              onPointerCancel={() => props.onThrottleHold?.(0)}
+              onPointerLeave={() => props.onThrottleHold?.(0)}
+              className={`${CIRCLE_ICON_BTN} absolute bottom-[84px] right-1 h-13 w-13 border-teal-300/75 text-teal-200`}
+            >
+              <ChevronUp className="h-7 w-7" />
+            </button>
+
+            {/* Throttle Down / Airbrake (circular icon, hold for smooth deceleration!) */}
+            <button
+              type="button"
+              aria-label="تخفيض الدفع"
+              onPointerDown={() => {
+                props.onThrottle(-0.15);
+                props.onThrottleHold?.(-1);
+              }}
+              onPointerUp={() => props.onThrottleHold?.(0)}
+              onPointerCancel={() => props.onThrottleHold?.(0)}
+              onPointerLeave={() => props.onThrottleHold?.(0)}
+              className={`${CIRCLE_ICON_BTN} absolute bottom-1 right-[84px] h-13 w-13 border-amber-200/75 text-amber-200`}
+            >
+              <ChevronDown className="h-7 w-7" />
+            </button>
+
+            {/* Cockpit / Chase Camera Toggle (preserves native GLB interior!) */}
+            <button
+              type="button"
+              aria-label="تبديل الكاميرا"
+              onClick={props.onTogglePerspective}
+              className={`${CIRCLE_ICON_BTN} absolute bottom-[74px] right-[74px] h-12 w-12`}
+            >
+              <Eye className="h-5 w-5" />
+            </button>
+
+            {/* Eject Parachute (circular icon) */}
+            <button
+              type="button"
+              aria-label="مظلة"
+              onClick={props.onParachute}
+              className={`${CIRCLE_ICON_BTN} absolute bottom-[148px] right-1 h-12 w-12 border-sky-300/80 text-sky-300`}
+            >
+              <Shield className="h-5 w-5" />
+            </button>
+
+            {/* Contextual Landing Gear Toggle — appears ONLY once airborne! */}
+            {props.jetAirborne && props.onToggleGear && (
+              <button
+                type="button"
+                aria-label={props.jetGearDown ? 'طي العجلات' : 'إنزال العجلات'}
+                onClick={props.onToggleGear}
+                className={`${CIRCLE_ICON_BTN} absolute bottom-1 right-[150px] h-13 w-13 ${
+                  props.jetGearDown ? 'border-emerald-300/85 bg-emerald-950/60 text-emerald-200' : 'border-amber-300/85 bg-amber-950/55 text-amber-200'
+                }`}
+              >
+                <svg viewBox="0 0 28 28" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+                  <path d="M5 9h18M14 9v9" strokeLinecap="round" />
+                  <circle cx="14" cy="21" r="3.4" />
+                  <circle cx="14" cy="21" r="1.1" fill="currentColor" />
+                </svg>
+              </button>
+            )}
           </div>
         ) : (
           <>

@@ -926,7 +926,7 @@ export class SoundEngine {
     this.playNoise(0.46, 'lowpass', 1100, 180, 0.44, 0.1, 0.2);
   }
 
-  updateJetEngine(active: boolean, throttle: number): void {
+  updateJetEngine(active: boolean, throttle: number, profile: 'f15e' | 'f2a' | 'su57' = 'f15e'): void {
     if (!this.ctx || !this.masterGain) return;
     if (!active) {
       if (this.jetGain) {
@@ -957,10 +957,20 @@ export class SoundEngine {
       this.jetGain.connect(this.vehicleBus ?? this.masterGain);
       this.jetOsc.start();
     }
-    const targetFreq = 68 + throttle * 195;
-    const targetGain = this.muted ? 0 : 0.1 + throttle * 0.18;
+    // Distinct turbine acoustics per aircraft:
+    // F-15E: heavy twin-engine deep roar; F-2A: crisp high-whine single engine; Su-57: deep rumbling stealth harmonics
+    const baseFreq = profile === 'f2a' ? 92 : profile === 'su57' ? 56 : 68;
+    const sweepFreq = profile === 'f2a' ? 245 : profile === 'su57' ? 168 : 195;
+    const filterBase = profile === 'f2a' ? 540 : profile === 'su57' ? 360 : 420;
+    const filterSweep = profile === 'f2a' ? 1280 : profile === 'su57' ? 880 : 980;
+    const gainBoost = profile === 'su57' ? 0.13 : profile === 'f2a' ? 0.095 : 0.105;
+    if (this.jetFilter) {
+      this.jetFilter.Q.setTargetAtTime(profile === 'f2a' ? 2.4 : profile === 'su57' ? 3.2 : 1.6, this.ctx.currentTime, 0.1);
+    }
+    const targetFreq = baseFreq + throttle * sweepFreq;
+    const targetGain = this.muted ? 0 : gainBoost + throttle * 0.19;
     this.jetOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.1);
-    this.jetFilter?.frequency.setTargetAtTime(420 + throttle * 980, this.ctx.currentTime, 0.1);
+    this.jetFilter?.frequency.setTargetAtTime(filterBase + throttle * filterSweep, this.ctx.currentTime, 0.1);
     this.jetGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.12);
   }
 
