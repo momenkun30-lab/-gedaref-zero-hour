@@ -76,6 +76,7 @@ import {
 } from './weaponViewmodels';
 import { CombatVfxSystem } from './combatVfx';
 import { buildDirtBikeRig } from './dirtBike';
+import { buildLandCruiserVxrRig } from './landCruiserModel';
 import {
   buildGedarefTechnicalRig,
   buildWarehouseMrapRig,
@@ -2016,6 +2017,37 @@ export class AlQadarifEngine {
       speed: 0,
       throttle: 0,
     });
+
+    // User's 2018 Toyota Land Cruiser VXR (.glb) parked prominently right in front of HQ & player spawn road!
+    if (isFriendly) {
+      const lcRig = buildLandCruiserVxrRig(this.texPack);
+      const lcX = hq.x - 3.6;
+      const lcZ = plazaFrontZ + 18.5;
+      const lcYaw = -0.12;
+      const lcPose = sampleFourWheelPose(lcX, lcZ, lcYaw, lcRig.wheelPositions.fl, lcRig.wheelPositions.fr, lcRig.wheelPositions.rl, lcRig.wheelPositions.rr);
+      lcRig.group.position.set(lcX, lcPose.chassisY, lcZ);
+      lcRig.group.rotation.y = lcYaw;
+      lcRig.bodyGroup.rotation.set(lcPose.pitch, 0, -lcPose.roll);
+      this.worldGroup.add(lcRig.group);
+      this.vehicles.push({
+        id: `${hq.id}-land-cruiser`,
+        kind: 'vehicle',
+        faction,
+        mesh: lcRig.group,
+        rig: lcRig,
+        physics: createVehiclePhysicsState(lcX, lcZ, lcYaw),
+        worldX: lcX,
+        worldY: lcPose.chassisY,
+        worldZ: lcZ,
+        yaw: lcYaw,
+        pitch: lcPose.pitch,
+        roll: lcPose.roll,
+        speed: 0,
+        throttle: 0,
+        hp: 300,
+        maxHp: 300,
+      });
+    }
 
     // Twin Animated Cloth Shader Flagpoles on detailed concrete pedestals flanking HQ Entrance (wide clear of sign)
     for (const sx of [-15.8, 15.8]) {
