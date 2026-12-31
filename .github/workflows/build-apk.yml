@@ -58,12 +58,17 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Enable hardware acceleration for WebGL in AndroidManifest.xml
+      - name: Enable hardware acceleration and force sensorLandscape in AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
             if ! grep -q 'android:hardwareAccelerated' "$MANIFEST"; then
               sed -i 's/<application /<application android:hardwareAccelerated="true" /' "$MANIFEST"
+            fi
+            if grep -q 'android:screenOrientation=' "$MANIFEST"; then
+              sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="sensorLandscape"/g' "$MANIFEST"
+            else
+              sed -i 's/<activity /<activity android:screenOrientation="sensorLandscape" /' "$MANIFEST"
             fi
           fi
 

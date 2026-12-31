@@ -59,18 +59,19 @@ export function LoadingScreen({ visible, progress, onComplete }: LoadingScreenPr
       data-testid="loading-screen"
       className="fixed inset-0 z-50 flex flex-col justify-end overflow-hidden bg-[#120d08] text-[#fff5e2]"
     >
-      {/* Full-bleed golden-hour cover art (cleanly cropped away from pre-baked bottom bar) */}
+      {/* Full-bleed edge-to-edge golden-hour cover art (crops only the pre-baked bottom bar past 100dvh with zero black half) */}
       <img
         src="./assets/aistudio/1798556597587_cd51767d.jpg"
         alt="جدارف: ساعة الصفر"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_28%]"
+        loading="eager"
+        decoding="sync"
+        className="pointer-events-none absolute left-0 top-0 h-[118%] w-full object-cover object-[50%_18%]"
       />
-      {/* Completely opaque footer cover mask so ZERO pre-baked 74% bar or static text can EVER show through */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[150px] bg-gradient-to-t from-[#110c07] via-[#110c07] to-transparent" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[126px] bg-[#110c07]" />
+      {/* Slim soft scrim solely behind the dynamic progress bar & Arabic tip */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[92px] bg-gradient-to-t from-black/70 via-black/35 to-transparent" />
 
       {/* SINGLE Dynamic Glowing Amber Progress Bar (0% -> 100%) */}
-      <div className="relative z-10 flex w-full flex-col items-center gap-2.5 px-6 pb-6 sm:pb-8">
+      <div className="relative z-10 flex w-full flex-col items-center gap-1.5 px-6 pb-4 sm:gap-2 sm:pb-6">
         <div
           role="progressbar"
           aria-valuenow={displayPct}

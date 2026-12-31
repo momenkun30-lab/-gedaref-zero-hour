@@ -4,6 +4,7 @@ import {
   createVehiclePhysicsState,
   getMaxSteerAngleRad,
   resolvePlayerAabbCollisions,
+  resolveVehicleToVehicleCollisions,
   stepVehiclePhysics,
   tryShiftGearMode,
   VEHICLE_SPECS,
@@ -201,4 +202,32 @@ test('tactical desert dirt bike accelerates faster and reaches higher top speed 
   }
   assert.ok(bike.vForward > mrap.vForward, `expected bike (${bike.vForward.toFixed(1)}) > MRAP (${mrap.vForward.toFixed(1)})`);
   assert.ok(VEHICLE_SPECS.bike.maxSpeedAsphaltMps > VEHICLE_SPECS.vehicle.maxSpeedAsphaltMps);
+});
+
+test('resolveVehicleToVehicleCollisions separates overlapping vehicles and rebounds velocity', () => {
+  const s = createVehiclePhysicsState(0, 2.0, 0);
+  s.vx = 0;
+  s.vz = -10;
+  s.vForward = 10;
+  const impact = resolveVehicleToVehicleCollisions(s, 'vehicle', [{ x: 0, z: 0, kind: 'truck' }]);
+  assert.ok(impact >= 9.5, `expected impact speed >= 9.5, got ${impact}`);
+  assert.ok(s.z > 2.2, `expected vehicle pushed cleanly outside truck, got z=${s.z}`);
+  assert.ok(s.vz >= 0, `expected forward velocity rebounded/halted, got vz=${s.vz}`);
+});
+
+test('flagpole and tree colliders stop ground vehicles solidly', () => {
+  const s = createVehiclePhysicsState(0, 0, 0);
+  const colliders = [
+    { minX: -0.6, maxX: 0.6, minZ: -5.6, maxZ: -4.4, height: 12, kind: 'flagpole' as const },
+  ];
+  for (let i = 0; i < 45; i++) {
+    stepVehiclePhysics(
+      s,
+      'pickup',
+      { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03 },
+      0.03,
+      colliders,
+    );
+  }
+  assert.ok(s.z > -4.4, `vehicle should be blocked by flagpole collider, got z=${s.z}`);
 });

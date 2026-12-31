@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   getTrimmedRoadSegment,
   getWheelSinkOffset,
+  registerRenderedTerrainHeightGrid,
   ROAD_SEGMENTS,
   sampleDriveSurfaceHeight,
   sampleFourWheelPose,
+  sampleRenderedTerrainHeight,
 } from './worldLayout';
 import { computeTrackOpacity, TRACK_FADE_SEC, TRACK_HOLD_SEC } from './tireTracks';
 import { VEHICLE_SPECS } from './vehiclePhysics';
@@ -126,4 +128,26 @@ test('VEHICLE_SPECS wheel radii match 10-panel MRAP (0.52m) and military rigs', 
   assert.equal(VEHICLE_SPECS.pickup.wheelRadius, 0.5);
   assert.equal(VEHICLE_SPECS.truck.wheelRadius, 0.6);
   assert.equal(VEHICLE_SPECS.tank.wheelRadius, 0.39);
+});
+
+test('registerRenderedTerrainHeightGrid interpolates dune height accurately without sinking', () => {
+  const segX = 2;
+  const segZ = 2;
+  const w = 100;
+  const d = 100;
+  // 3x3 vertex grid in desert coordinates; center crest rises to 12m
+  const heights = new Float32Array([
+    0, 0, 0,
+    0, 12, 0,
+    0, 0, 0,
+  ]);
+  registerRenderedTerrainHeightGrid(heights, segX, segZ, w, d);
+  const h0 = sampleRenderedTerrainHeight(0, 0);
+  const hx = sampleRenderedTerrainHeight(25, 0);
+  const hz = sampleRenderedTerrainHeight(0, 25);
+  assert.ok(h0 !== null && Math.abs(h0 - 12) < 1e-4);
+  assert.ok(hx !== null && Math.abs(hx - 6) < 1e-4);
+  assert.ok(hz !== null && Math.abs(hz - 6) < 1e-4);
+  // Restore null grid cleanly after test
+  registerRenderedTerrainHeightGrid(new Float32Array(0), 0, 0, 0, 0);
 });

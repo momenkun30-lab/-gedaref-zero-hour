@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>GEDAREF: ZERO HOUR - المخازن</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#cfd6da;font-family:Tahoma,Arial,sans-serif}
+canvas{display:block;touch-action:none}
+nav{position:fixed;left:0;right:0;bottom:calc(8px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+button{font:bold 13px Tahoma;padding:11px 12px;border-radius:9px;border:2px solid #17180f;background:#373a29;color:#efe6c6}
+button.on{background:#dda035;color:#1b1404}
+</style>
+</head>
+<body>
+<nav><button data-v="-1">الكل</button><button data-v="0">بيك أب تكتيكي</button><button data-v="1">مدرعة MRAP</button><button data-v="2">شاحنة 6x6</button><button id="run">تشغيل الكفرات والبرج</button></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+/* ===== خامات إجرائية ===== */
+function tex(base,blots=[],weave=false,rep=.6){
+ const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
+ g.fillStyle=base;g.fillRect(0,0,256,256);
+ for(const col of blots){g.fillStyle=col;for(let i=0;i<7;i++){const x=Math.random()*256,y=Math.random()*256;for(let j=0;j<6;j++){g.beginPath();g.ellipse(x+Math.random()*50-25,y+Math.random()*30-15,10+Math.random()*18,7+Math.random()*10,Math.random()*3,0,7);g.fill()}}}
+ for(let i=0;i<7000;i++){g.fillStyle=i%3?'rgba(0,0,0,.09)':'rgba(225,190,135,.22)';g.fillRect(Math.random()*256,Math.random()*256,2,i%97?2:14)}
+ if(weave){g.fillStyle='rgba(0,0,0,.13)';for(let i=0;i<256;i+=4){g.fillRect(i,0,1,256);g.fillRect(0,i,256,1)}}
+ const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rep,rep);t.encoding=THREE.sRGBEncoding;return t;
+}
+const mat=(map,r=.8,m=.15)=>new THREE.MeshStandardMaterial({map,bumpMap:map,bumpScale:.012,roughness:r,metalness:m});
+const solid=(c,r,m)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:m});
+const MAT={
+ camo:mat(tex('#a9976c',['#6d6f45','#857a50'])),
+ sand:mat(tex('#b59a6b')),
+ olive:mat(tex('#565c3d')),
+ tarp:mat(tex('#6e6c4c',[],true,1),1,0),
+ rubber:mat(tex('#24231f',[],true,3),.97,0),
+ black:solid(0x1b1b18,.6,.4),
+ gun:solid(0x262724,.35,.85),
+ glass:solid(0x1b2d33,.06,.9),
+ lamp:solid(0xfff1c8,.2,.3),
+ amber:solid(0xd97a12,.3,.1)
+};
+
+/* ===== أدوات البناء (الأمام = +Z، العرض = X) ===== */
+function add(p,geo,m,x=0,y=0,z=0){const o=new THREE.Mesh(geo,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o}
+const box=(p,w,h,d,m,x,y,z)=>add(p,new THREE.BoxGeometry(w,h,d),m,x,y,z);
+function cyl(p,r,len,m,x,y,z,axis='y',seg=18){const o=add(p,new THREE.CylinderGeometry(r,r,len,seg),m,x,y,z);if(axis=='x')o.rotation.z=Math.PI/2;if(axis=='z')o.rotation.x=Math.PI/2;return o}
+function bar(p,a,b,r=.035,m=MAT.black){const A=new THREE.Vector3(...a),d=new THREE.Vector3(...b).sub(A);const o=cyl(p,r,d.length(),m,0,0,0,'y',8);o.position.copy(A).addScaledVector(d,.5);o.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());return o}
+function extrude(pts,depth,b){return new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(a=>new THREE.Vector2(a[0],a[1]))),{depth:depth-2*b,bevelEnabled:b>0,bevelSize:b,bevelThickness:b,bevelSegments:1}).translate(0,0,-(depth-2*b)/2)}
+/* رسمة جانبية [z,y] */
+const side=(p,pts,w,m,b=.05)=>add(p,extrude(pts,w,b).rotateY(-Math.PI/2),m);
+/* زجاج أمامي مائل */
+function windshield(p,w,z1,y1,z2,y2,xs){const a=-Math.atan2(z1-z2,y2-y1),h=Math.hypot(z1-z2,y2-y1)*.8;
+ for(const x of xs){const q=new THREE.Group();q.position.set(x,(y1+y2)/2,(z1+z2)/2);q.rotation.x=a;p.add(q);box(q,w+.1,h+.1,.05,MAT.black,0,0,.06);box(q,w,h,.04,MAT.glass,0,0,.085)}}
+function sideWin(p,x,y,z,w,h,frame){for(const s of[-1,1]){box(p,.05,h+.1,w+.1,frame,s*x,y,z);box(p,.04,h,w,MAT.glass,s*(x+.02),y,z)}}
+function lamps(p,x,y,zf,zr){for(const s of[-1,1]){cyl(p,.11,.08,MAT.lamp,s*x,y,zf,'z');box(p,.14,.2,.05,MAT.amber,s*x,y,zr)}}
+
+function wheel(g,x,z,R,W,rim,front){
+ const pivot=new THREE.Group(),spin=new THREE.Group();pivot.position.set(x,R,z);pivot.add(spin);g.add(pivot);
+ cyl(spin,R-.045,W,MAT.rubber,0,0,0,'x',24);
+ const n=22,tread=new THREE.InstancedMesh(new THREE.BoxGeometry(W*.56,.07,R*.17),MAT.rubber,n*2),d=new THREE.Object3D();
+ for(let i=0;i<n*2;i++){const a=((i>>1)+(i%2)*.5)/n*Math.PI*2-Math.PI/2;d.position.set((i%2?.24:-.24)*W,Math.sin(a)*(R-.035),Math.cos(a)*(R-.035));d.rotation.x=Math.PI/2-a;d.updateMatrix();tread.setMatrixAt(i,d.matrix)}
+ tread.frustumCulled=false;tread.castShadow=true;spin.add(tread);
+ const s=Math.sign(x);
+ cyl(spin,R*.55,.05,rim,s*(W/2+.02),0,0,'x');cyl(spin,R*.2,.16,rim,s*(W/2+.05),0,0,'x',10);
+ for(let i=0;i<8;i++){const a=i/8*Math.PI*2;cyl(spin,R*.045,.07,MAT.black,s*(W/2+.06),Math.sin(a)*R*.37,Math.cos(a)*R*.37,'x',6)}
+ g.userData.wheels.push(spin);if(front)g.userData.steering.push(pivot);
+}
+function base(name){const g=new THREE.Group();g.name=name;g.userData={wheels:[],steering:[],turret:null,bounds:null};return g}
+function finish(g){const v=new THREE.Box3().setFromObject(g).getSize(new THREE.Vector3());g.userData.bounds={width:+v.x.toFixed(2),height:+v.y.toFixed(2),length:+v.z.toFixed(2)};return g}
+function turretAt(g,x,y,z){const t=new THREE.Group();t.name='turret';t.position.set(x,y,z);g.add(t);g.userData.turret=t;return t}
+
+/* ===== 1) بيك أب تكتيكي ===== */
+function createTechnicalPickup(){
+ const g=base('TechnicalPickup'),c=MAT.camo;
+ box(g,1.3,.22,4.7,MAT.black,0,.68,0);
+ side(g,[[.85,.72],[2.45,.72],[2.45,1.28],[1.05,1.45],[.85,1.45]],1.85,c);
+ side(g,[[-.55,.72],[1,.72],[1,1.45],[.65,2.18],[-.55,2.18]],1.85,c);
+ windshield(g,1.62,1,1.46,.65,2.14,[0]);sideWin(g,.93,1.8,.08,.82,.5,c);
+ box(g,1.85,.12,1.95,c,0,.9,-1.6);
+ for(const s of[-1,1]){box(g,.08,.55,1.95,c,s*.89,1.2,-1.6);
+  for(const z of[1.65,-1.55])box(g,.26,.1,1.15,MAT.black,s*.95,1.08,z);
+  bar(g,[s*1,.65,-.6],[s*1,.65,.9],.06);
+  box(g,.12,.22,.18,MAT.black,s*1.05,1.6,.85);}
+ box(g,1.85,.55,.08,c,0,1.2,-2.57);
+ /* الصدام الأمامي */
+ box(g,1.95,.28,.22,MAT.black,0,.78,2.55);
+ for(const y of[1.02,1.28])bar(g,[-.9,y,2.63],[.9,y,2.63]);
+ for(const x of[-.9,-.4,.4,.9])bar(g,[x,.8,2.63],[x,1.3,2.63]);
+ for(let i=0;i<4;i++)box(g,.85,.045,.04,MAT.black,0,.94+i*.09,2.51);
+ lamps(g,.66,1.1,2.51,-2.62);
+ bar(g,[-1,1,1.3],[-1,1.55,.95],.07);bar(g,[-1,1.55,.95],[-.98,2.35,.6],.07);cyl(g,.12,.14,MAT.black,-.98,2.4,.6);
+ /* إطار احتياطي وجراكن */
+ add(g,new THREE.TorusGeometry(.3,.13,8,20),MAT.rubber,.35,1.45,-.78);
+ for(const x of[-.65,-.3])box(g,.28,.55,.18,MAT.olive,x,1.25,-.8);
+ for(const x of[-.65,.65])for(const z of[-1.15,-2])bar(g,[x,.95,z],[x*.7,2.05,z],.045,MAT.olive);
+ cyl(g,.55,.09,MAT.olive,0,2.08,-1.57);
+ const t=turretAt(g,0,2.14,-1.57);
+ cyl(t,.1,.32,MAT.gun,0,.16,0);box(t,.18,.2,.7,MAT.gun,0,.42,0);box(t,.22,.26,.3,MAT.olive,.24,.4,0);
+ cyl(t,.045,1.35,MAT.gun,0,.45,1,'z',10);cyl(t,.075,.4,MAT.gun,0,.45,.7,'z',10);
+ for(const x of[-.24,.24])box(t,.3,.55,.04,MAT.olive,x,.5,.4);
+ wheel(g,.93,1.65,.48,.32,MAT.black,true);wheel(g,-.93,1.65,.48,.32,MAT.black,true);
+ wheel(g,.93,-1.55,.48,.32,MAT.black);wheel(g,-.93,-1.55,.48,.32,MAT.black);
+ return finish(g);
+}
+/* ===== 2) مدرعة MRAP ===== */
+function createMRAP(){
+ const g=base('MRAP'),c=MAT.sand;
+ add(g,extrude([[-.55,.75],[.55,.75],[1.18,1.45],[-1.18,1.45]],3.5,.04),c,0,0,-.55);
+ side(g,[[-1,1.4],[1.55,1.4],[1.55,1.95],[.85,2.75],[-1,2.75]],2.36,c);
+ side(g,[[1.45,1.15],[2.9,1.15],[2.9,1.6],[2.5,1.85],[1.45,2.05]],1.55,c);
+ side(g,[[-2.6,1.4],[-1.05,1.4],[-1.05,2.7],[-2.6,2.7]],2.36,c);
+ windshield(g,.95,1.55,1.97,.85,2.73,[-.55,.55]);
+ sideWin(g,1.19,2.3,.5,.55,.36,c);sideWin(g,1.19,2.3,-.45,.5,.26,c);
+ for(const z of[-1.4,-1.85,-2.3])sideWin(g,1.19,2.35,z,.28,.2,c);
+ for(const s of[-1,1]){
+  for(const z of[-1.45,-2.2])box(g,.14,.42,.68,c,s*1.24,1.68,z);
+  for(const z of[.05,-.85])box(g,.04,.05,.2,MAT.black,s*1.2,1.9,z);
+  bar(g,[s*1.22,1.6,.0],[s*1.22,2.45,-.05],.025,c);
+  box(g,.28,.07,1.5,MAT.black,s*1.2,.78,0);box(g,.28,.07,1.3,MAT.black,s*1.15,1.12,0);
+  for(const z of[1.95,-1.75])box(g,.55,.14,1.35,c,s*1.02,1.55,z);
+  bar(g,[s*1.18,2.2,1.2],[s*1.55,2.35,1.45],.025);box(g,.1,.42,.24,MAT.black,s*1.55,2.25,1.45);
+  box(g,.2,.16,.14,MAT.black,s*.95,2.92,.75);box(g,.15,.11,.03,MAT.lamp,s*.95,2.92,.83);
+  bar(g,[s*.9,2.75,-2.4],[s*.9,3.65,-2.4],.014);
+  for(const z of[1.95,-1.75])bar(g,[s*.4,.75,z],[s*1,.66,z],.11);
+ }
+ box(g,1.7,.55,.07,MAT.black,0,1.42,2.93);for(let i=-3;i<4;i++)box(g,.05,.5,.05,c,i*.2,1.42,2.98);
+ box(g,2.1,.28,.3,c,0,.98,3.05);lamps(g,.62,1.45,2.99,-2.66);
+ bar(g,[-1.02,1.8,1.55],[-1.02,2.85,1.1],.09);cyl(g,.14,.12,MAT.black,-1.02,2.9,1.1);
+ cyl(g,.55,.14,c,0,2.86,-.3);
+ const t=turretAt(g,0,2.93,-.3);
+ box(t,.5,.22,.6,c,0,.12,0);box(t,.45,.45,.45,c,.2,.42,0);box(t,.25,.4,.35,c,-.22,.42,.05);
+ for(const y of[.34,.52])cyl(t,.075,.06,MAT.glass,-.22,y,.25,'z',12);
+ box(t,.14,.16,.65,MAT.gun,0,.73,.05);cyl(t,.04,1.3,MAT.gun,0,.74,.98,'z',10);
+ for(const s of[1,-1]){wheel(g,s*1.13,1.95,.66,.45,c,true);wheel(g,s*1.13,-1.75,.66,.45,c)}
+ return finish(g);
+}
+/* ===== 3) شاحنة 6x6 ===== */
+function createTruck6x6(){
+ const g=base('Truck6x6'),c=MAT.olive;
+ box(g,1.25,.3,7,MAT.black,0,1.05,-.4);
+ side(g,[[2.35,1.2],[3.95,1.2],[3.95,2],[3.7,2.2],[2.35,2.4]],1.7,c,.1);
+ side(g,[[.7,1.3],[2.45,1.3],[2.45,2.4],[2.15,3.15],[.7,3.15]],2.4,c);
+ windshield(g,.98,2.45,2.42,2.15,3.13,[-.57,.57]);sideWin(g,1.21,2.7,1.6,.72,.46,c);
+ for(const s of[-1,1]){
+  box(g,.04,.05,.22,MAT.black,s*1.23,2.15,1.2);
+  bar(g,[s*1.22,2.75,2.3],[s*1.55,2.75,2.5],.025);box(g,.1,.5,.22,MAT.black,s*1.55,2.65,2.5);
+  box(g,.55,.14,1.4,c,s*1.02,1.6,2.9);box(g,.35,.08,.6,MAT.black,s*1.05,.85,1.7);
+ }
+ for(let i=0;i<5;i++)box(g,1,.06,.05,MAT.black,0,1.4+i*.13,4.07);
+ for(const x of[-.85,-.55,.55,.85])bar(g,[x,1.1,4.17],[x,2.1,4.17],.04,c);
+ for(const y of[1.55,2.1])bar(g,[-.85,y,4.17],[.85,y,4.17],.04,c);
+ box(g,2.4,.32,.3,c,0,1.05,4.1);lamps(g,.7,1.72,4.07,-4);
+ cyl(g,.36,1.15,c,1,1.02,.05,'z');box(g,.5,.5,.75,MAT.black,-1,1.05,.1);
+ const spare=add(g,new THREE.TorusGeometry(.45,.19,8,22),MAT.rubber,.75,2.3,.42);
+ /* صندوق الجنود والغطاء */
+ box(g,2.5,.14,4.2,c,0,1.55,-1.85);
+ for(const s of[-1,1]){box(g,.1,.6,4.2,c,s*1.2,1.9,-1.85);
+  for(let i=0;i<8;i++){const z=.1-i*.52;box(g,.04,.62,.07,c,s*1.27,1.9,z);bar(g,[s*1.28,2,z],[s*1.28,2.3,z-.26],.012);bar(g,[s*1.28,2.3,z-.26],[s*1.28,2,z-.52],.012)}}
+ const arch=[[-1.24,2.18],[1.24,2.18],[1.24,3.3],[.95,3.65],[.4,3.78],[-.4,3.78],[-.95,3.65],[-1.24,3.3]];
+ add(g,extrude(arch,4.2,.03),MAT.tarp,0,0,-1.85);
+ const rib=extrude(arch,.07,0);for(let i=0;i<5;i++)add(g,rib,MAT.tarp,0,.012,-.1-i*.875).scale.set(1.018,1.008,1);
+ for(const s of[1,-1]){wheel(g,s*1.15,2.9,.65,.45,c,true);wheel(g,s*1.15,-1.75,.65,.45,c);wheel(g,s*1.15,-3.15,.65,.45,c)}
+ return finish(g);
+}
+
+/* ===== صالة العرض ===== */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0xcfd6da);scene.fog=new THREE.Fog(0xd8cdb8,35,90);
+const camera=new THREE.PerspectiveCamera(38,1,.1,150),controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true;controls.maxPolarAngle=1.5;controls.minDistance=5;controls.maxDistance=50;
+scene.add(new THREE.HemisphereLight(0xdcebff,0x9a7448,.75));
+const sun=new THREE.DirectionalLight(0xffe2b0,2);sun.position.set(10,16,9);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0005;
+Object.assign(sun.shadow.camera,{left:-14,right:14,top:14,bottom:-14});scene.add(sun);
+const ground=add(scene,new THREE.PlaneGeometry(200,200),mat(tex('#c3a06c',['rgba(150,115,70,.2)'],false,40),1,0));
+ground.rotation.x=-Math.PI/2;ground.castShadow=false;
+
+const fleet=[createTechnicalPickup(),createMRAP(),createTruck6x6()],X=[-5.5,0,5.5];
+fleet.forEach((v,i)=>{v.position.x=X[i];scene.add(v)});
+const tabs=document.querySelectorAll('[data-v]');
+function view(n){
+ fleet.forEach((v,i)=>v.visible=n<0||n==i);
+ tabs.forEach(b=>b.classList.toggle('on',+b.dataset.v==n));
+ const k=Math.max(1,(n<0?1.6:1.1)/camera.aspect),d=(n<0?18:10)*k,x=n<0?0:X[n];
+ controls.target.set(x,1.4,0);camera.position.set(x-d*.68,1.4+d*.34,d*.68);
+}
+tabs.forEach(b=>b.onclick=()=>view(+b.dataset.v));
+let running=false,time=0;
+document.getElementById('run').onclick=e=>{running=!running;e.target.classList.toggle('on',running)};
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();view(-1);
+const clock=new THREE.Clock();
+function animate(){
+ requestAnimationFrame(animate);
+ const dt=Math.min(clock.getDelta(),.05);
+ if(running){time+=dt;
+  for(let i=0;i<fleet.length;i++){const u=fleet[i].userData;
+   for(let j=0;j<u.wheels.length;j++)u.wheels[j].rotation.x+=dt*3;
+   for(let j=0;j<u.steering.length;j++)u.steering[j].rotation.y=Math.sin(time)*.4;
+   if(u.turret)u.turret.rotation.y+=dt*.7;}}
+ controls.update();renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>

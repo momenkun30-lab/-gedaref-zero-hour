@@ -289,9 +289,15 @@ export class SoundEngine {
   }
 
   playHeavyMg(): void {
-    this.playNoise(0.055, 'highpass', 2100, 760, 0.72, 0.15, 0.48);
-    this.playNoise(0.19, 'lowpass', 1450, 200, 0.7, 0.14, 0.58);
-    this.playTone(145, 42, 0.14, 'sawtooth', 0.44, 0.32);
+    // Punchy .50 cal / DShK heavy machine gun: metallic bolt crack + sharp supersonic snap + heavy chest bass
+    this.playNoise(0.048, 'highpass', 2400, 880, 0.78, 0.14, 0.45);
+    this.playNoise(0.21, 'bandpass', 1120, 210, 0.76, 0.14, 0.56, 0.85);
+    this.playTone(135, 36, 0.16, 'sawtooth', 0.52, 0.34);
+    this.playTone(88, 28, 0.14, 'sine', 0.46, 0.22);
+    // Crisp metallic bolt cycling click
+    setTimeout(() => {
+      this.playTone(1180, 560, 0.032, 'square', 0.09);
+    }, 38);
   }
 
   playRpgLaunch(): void {
@@ -339,12 +345,29 @@ export class SoundEngine {
     this.playNoise(0.76, 'bandpass', 1900, 380, 0.14, 0.06, 0.22);
   }
 
-  playMlrsSalvo(): void {
-    for (let i = 0; i < 4; i++) {
+  playMlrsLaunch(): void {
+    // Layered procedural MLRS rocket ignition: sharp pressurized pop + sustained roaring low-end rumble + whoosh tail
+    this.playNoise(0.08, 'highpass', 2200, 520, 0.82, 0.08, 0.52);
+    this.playNoise(1.05, 'bandpass', 1350, 175, 0.92, 0.08, 0.68, 0.75);
+    this.playNoise(1.25, 'lowpass', 480, 62, 0.96, 0.06, 0.72);
+    this.playTone(155, 38, 0.55, 'sawtooth', 0.48, 0.38);
+    this.playTone(76, 26, 0.88, 'sine', 0.56, 0.42);
+  }
+
+  playDistantExplosion(): void {
+    // Rolling desert canyon impact boom with delayed slapback echo
+    this.playNoise(1.65, 'lowpass', 420, 36, 0.92, 0.08, 0.85);
+    this.playTone(72, 22, 1.15, 'sine', 0.58, 0.55);
+    setTimeout(() => {
+      this.playNoise(0.95, 'lowpass', 320, 44, 0.46, 0.14, 0.78);
+    }, 280);
+  }
+
+  playMlrsSalvo(count = 5, intervalMs = 460): void {
+    for (let i = 0; i < count; i++) {
       setTimeout(() => {
-        this.playNoise(0.46, 'bandpass', 1180, 210, 0.54, 0.14, 0.55);
-        this.playTone(165, 48, 0.32, 'sawtooth', 0.26, 0.35);
-      }, i * 195);
+        this.playMlrsLaunch();
+      }, i * intervalMs);
     }
   }
 

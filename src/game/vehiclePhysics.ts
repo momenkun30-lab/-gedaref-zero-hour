@@ -24,7 +24,7 @@ export interface VehicleColliderBox {
   height?: number;
   /** If present, small wooden crates / barriers shatter on vehicle contact instead of stopping the vehicle. */
   destructiblePropId?: string;
-  kind?: 'wall' | 'building' | 'rock' | 'tree' | 'curb' | 'crate';
+  kind?: 'wall' | 'building' | 'rock' | 'tree' | 'curb' | 'crate' | 'pole' | 'flagpole';
 }
 
 export interface VehicleSpec {
@@ -114,7 +114,7 @@ export const VEHICLE_SPECS: Record<GroundVehicleKind, VehicleSpec> = {
     halfWidth: 0.55,
     halfLength: 1.15,
     wheelRadius: 0.36,
-    wheelbase: 1.5,
+    wheelbase: 1.38,
     trackWidth: 0.36,
     isDiesel: false,
     gearRatios: [3.2, 2.15, 1.52, 1.15, 0.9],
@@ -376,12 +376,14 @@ export function stepVehiclePhysics(
       // Right vector is (cos(yaw), -sin(yaw)), so positive left strafe subtracts along right vector
       vLat += (-strafe * targetCrabSpeed - vLat) * (1 - Math.exp(-5.5 * dt));
     }
-  } else if (absSpeed > 0.18) {
+  } else if (absSpeed > 0.14) {
     const dirSign = vFwd >= 0 ? 1 : -1;
-    // Slight sharper turn-in for RWD
-    const rwdAgility = !is4wd && offRoad ? 1.14 : 1.0;
+    // Slight sharper turn-in for RWD and nimble dual-sport dirt bike
+    const bikeAgility = kind === 'bike' ? 1.24 : 1.0;
+    const rwdAgility = (!is4wd && offRoad ? 1.14 : 1.0) * bikeAgility;
     const yawRate = (Math.tan(state.steerAngle) / spec.wheelbase) * absSpeed * rwdAgility * 1.12;
-    const clampedYawRate = Math.max(-2.1, Math.min(2.1, yawRate));
+    const maxYawRate = kind === 'bike' ? 2.65 : 2.1;
+    const clampedYawRate = Math.max(-maxYawRate, Math.min(maxYawRate, yawRate));
     yawRateApplied = clampedYawRate * dirSign;
     state.yaw += yawRateApplied * dt;
 
@@ -442,8 +444,18 @@ export function stepVehiclePhysics(
   const sampleOffsets = [0, hullOffset, -hullOffset];
   let maxImpact = 0;
 
+  const hullBroadR = hullOffset + hullRadius + 0.25;
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
+    // Fast broad-phase rejection for 1,000+ world colliders (< 0.03ms per frame on mobile)
+    if (
+      nextX + hullBroadR < b.minX ||
+      nextX - hullBroadR > b.maxX ||
+      nextZ + hullBroadR < b.minZ ||
+      nextZ - hullBroadR > b.maxZ
+    ) {
+      continue;
+    }
     // Low curbs, flat stones, sandbag rims & rubble (<= 0.42m) are climbable and never hard-block vehicles
     const obsH = b.height ?? 3.0;
     if (obsH <= 0.42 || b.kind === 'curb') continue;
@@ -619,3 +631,61 @@ export function resolvePlayerAabbCollisions(
   }
   return { x: outX, z: outZ, hit };
 }
+
+/**
+ * Resolves solid vehicle-to-vehicle collision using bounding circles derived from VehicleSpec.
+ * Pushes the active vehicle cleanly out with realistic rebound and tangential damping.
+ */
+export function resolveVehicleToVehicleCollisions(
+  state: VehiclePhysicsState,
+  kind: GroundVehicleKind,
+  others: Array<{ x: number; z: number; kind: GroundVehicleKind }>,
+): number {
+  const spec = VEHICLE_SPECS[kind];
+  const rA = Math.max(0.85, (spec.halfWidth + spec.halfLength) * 0.46);
+  const nFwdX = -Math.sin(state.yaw);
+  const nFwdZ = -Math.cos(state.yaw);
+  const nRgtX = Math.cos(state.yaw);
+  const nRgtZ = -Math.sin(state.yaw);
+  let maxImpact = 0;
+
+  for (let i = 0; i < others.length; i++) {
+    const o = others[i];
+    const oSpec = VEHICLE_SPECS[o.kind];
+    const rB = Math.max(0.85, (oSpec.halfWidth + oSpec.halfLength) * 0.46);
+    const minDist = rA + rB;
+    const dx = state.x - o.x;
+    const dz = state.z - o.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= minDist * minDist) continue;
+    const d = d2 > 1e-5 ? Math.sqrt(d2) : 0.01;
+    const nx = dx / d;
+    const nz = dz / d;
+    const pen = minDist - d + 0.02;
+    state.x += nx * pen;
+    state.z += nz * pen;
+    const vn = state.vx * nx + state.vz * nz;
+    if (vn < 0) {
+      const impactMag = -vn;
+      if (impactMag > maxImpact) {
+        maxImpact = impactMag;
+        state.hitPosX = o.x + nx * rB;
+        state.hitPosZ = o.z + nz * rB;
+        state.hitNormalX = nx;
+        state.hitNormalZ = nz;
+      }
+      const rest = impactMag > 5 ? 0.3 : 0.16;
+      state.vx -= (1 + rest) * vn * nx;
+      state.vz -= (1 + rest) * vn * nz;
+      state.vx *= 0.72;
+      state.vz *= 0.72;
+      state.vForward = state.vx * nFwdX + state.vz * nFwdZ;
+      state.vLateral = state.vx * nRgtX + state.vz * nRgtZ;
+    }
+  }
+  if (maxImpact > state.lastImpactSpeed) {
+    state.lastImpactSpeed = maxImpact;
+  }
+  return maxImpact;
+}
+

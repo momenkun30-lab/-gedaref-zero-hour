@@ -1053,7 +1053,7 @@ export const DRIVE_SURFACE_PADS: DriveSurfacePad[] = (() => {
     }
     const mp = FACILITIES.find((f) => f.faction === faction && f.category === 'motorpool');
     if (mp) {
-      pads.push({ minX: mp.x - 28, maxX: mp.x + 28, minZ: mp.z - 11, maxZ: mp.z + 11, y: 0.10, surface: 'concrete' });
+      pads.push({ minX: mp.x - 90, maxX: mp.x + 90, minZ: mp.z - 60, maxZ: mp.z + 60, y: 0.10, surface: 'concrete' });
     }
   }
   return pads;
@@ -1077,6 +1077,49 @@ function pointToSegmentDistSq(px: number, pz: number, ax: number, az: number, bx
   const dx = px - cx;
   const dz = pz - cz;
   return dx * dx + dz * dz;
+}
+
+let terrainGrid: {
+  heights: Float32Array;
+  segX: number;
+  segZ: number;
+  width: number;
+  depth: number;
+} | null = null;
+
+/** Registers the actual rendered PlaneGeometry vertex heights so vehicle physics matches rendered triangles exactly. */
+export function registerRenderedTerrainHeightGrid(
+  heights: Float32Array,
+  segX: number,
+  segZ: number,
+  width: number,
+  depth: number,
+): void {
+  terrainGrid = { heights, segX, segZ, width, depth };
+}
+
+/** Exact barycentric triangle elevation matching Three.js PlaneGeometry rotated -PI/2 on X. */
+export function sampleRenderedTerrainHeight(x: number, z: number): number | null {
+  if (!terrainGrid) return null;
+  const { heights, segX, segZ, width, depth } = terrainGrid;
+  const halfW = width * 0.5;
+  const halfD = depth * 0.5;
+  const u = Math.max(0, Math.min(segX - 1e-6, ((x + halfW) / width) * segX));
+  const v = Math.max(0, Math.min(segZ - 1e-6, ((z + halfD) / depth) * segZ));
+  const ix = Math.floor(u);
+  const iz = Math.floor(v);
+  const fx = u - ix;
+  const fz = v - iz;
+  const stride = segX + 1;
+  const h00 = heights[iz * stride + ix];
+  const h10 = heights[iz * stride + ix + 1];
+  const h01 = heights[(iz + 1) * stride + ix];
+  const h11 = heights[(iz + 1) * stride + ix + 1];
+  // Three.js PlaneGeometry diagonal splits from (1,0) to (0,1)
+  if (fx + fz <= 1) {
+    return h00 + fx * (h10 - h00) + fz * (h01 - h00);
+  }
+  return h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
 }
 
 /**
@@ -1131,13 +1174,18 @@ export function sampleDriveSurfaceHeight(
     return { y: 0.08, surface: 'asphalt', nx: 0, ny: 1, nz: 0 };
   }
 
-  // 3. Desert terrain heightfield with central-difference normal
-  const h = getGroundHeight(x, z);
-  const eps = 0.7;
-  const hL = getGroundHeight(x - eps, z);
-  const hR = getGroundHeight(x + eps, z);
-  const hD = getGroundHeight(x, z - eps);
-  const hU = getGroundHeight(x, z + eps);
+  // 3. Desert terrain heightfield: take max of analytical height & exact rendered triangle height (never sinks!)
+  const sampleH = (sx: number, sz: number): number => {
+    const mh = getGroundHeight(sx, sz);
+    const rh = sampleRenderedTerrainHeight(sx, sz);
+    return rh !== null ? Math.max(mh, rh) : mh;
+  };
+  const h = sampleH(x, z);
+  const eps = 0.9;
+  const hL = sampleH(x - eps, z);
+  const hR = sampleH(x + eps, z);
+  const hD = sampleH(x, z - eps);
+  const hU = sampleH(x, z + eps);
   let nx = hL - hR;
   let ny = 2 * eps;
   let nz = hD - hU;
@@ -1216,9 +1264,12 @@ export function sampleFourWheelPose(
 
   // Pick dominant surface (prefer rear wheels for driving/tracks)
   const surface = wheelSamples[2].surface;
+  const centerSamp = sampleDriveSurfaceHeight(cx, cz);
+  const centerContactY = centerSamp.y - getWheelSinkOffset(centerSamp.surface);
+  const avgWheelY = (hFL + hFR + hRL + hRR) * 0.25;
 
   return {
-    chassisY: (hFL + hFR + hRL + hRR) * 0.25,
+    chassisY: Math.max(avgWheelY, centerContactY),
     pitch,
     roll,
     surface,

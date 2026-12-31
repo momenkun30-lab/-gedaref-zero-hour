@@ -65,14 +65,3 @@
   left: auto;
   direction: ltr;
 }
-
-/* Portrait-orientation CSS fallback overlay for mobile browsers blocking JS orientation.lock */
-.portrait-rotate-overlay {
-  display: none;
-}
-
-@media (orientation: portrait) and (max-width: 900px) {
-  .portrait-rotate-overlay {
-    display: flex;
-  }
-}

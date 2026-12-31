@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  Crosshair,
   DoorOpen,
   Lightbulb,
   Pause,
@@ -45,6 +46,8 @@ interface VehicleHudProps {
   onToggleRadio?: () => void;
   onPause?: () => void;
   onExit: () => void;
+  hasMountedWeapon?: boolean;
+  onFireWeapon?: (active: boolean) => void;
 }
 
 const CIRCLE_BTN =
@@ -61,6 +64,8 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   handbrakeActive,
   boostActive = false,
   radioPlaying = false,
+  vehicleKind,
+  onAsphalt,
   thirdPerson,
   playerX = 0,
   playerZ = 0,
@@ -77,6 +82,8 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   onToggleRadio,
   onPause,
   onExit,
+  hasMountedWeapon = false,
+  onFireWeapon,
 }) => {
   const wheelRef = useRef<HTMLDivElement | null>(null);
   const wheelPointerId = useRef<number | null>(null);
@@ -318,11 +325,16 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-CENTER 2D Dashboard Inset — ONLY in 3rd-person chase view (in 1st-person cockpit the real 3D cluster & GPS are live!) */}
-      {thirdPerson && (
-        <div className="pointer-events-none fixed bottom-0 left-1/2 hidden -translate-x-1/2 flex-col items-center md:flex">
-          <div className="flex items-center gap-2.5 overflow-hidden rounded-t-2xl border-x-2 border-t-2 border-slate-400/70 bg-gradient-to-b from-[#232a34] via-[#13171f] to-[#0a0d12] px-3 py-2 shadow-[0_-8px_30px_rgba(0,0,0,0.78)]">
-            <div className="relative h-16 w-16 rounded-full border-2 border-slate-600 bg-[#0d1117]">
+      {/* BOTTOM-CENTER 2D Dashboard Inset — Always visible for Motorcycle (1st & 3rd person, mobile & desktop), and 3rd-person chase view for armored vehicles */}
+      {(thirdPerson || vehicleKind === 'bike') && (
+        <div
+          data-testid="vehicle-gauge-cluster"
+          className={`pointer-events-none fixed left-1/2 -translate-x-1/2 flex-col items-center ${
+            vehicleKind === 'bike' ? 'bottom-1.5 flex scale-[0.88] sm:bottom-0 sm:scale-100' : 'bottom-0 hidden md:flex'
+          }`}
+        >
+          <div className="flex items-center gap-2 overflow-hidden rounded-t-2xl border-x-2 border-t-2 border-amber-400/45 bg-gradient-to-b from-[#232a34]/95 via-[#13171f]/95 to-[#0a0d12]/95 px-2.5 py-1.5 shadow-[0_-8px_30px_rgba(0,0,0,0.78)] sm:gap-2.5 sm:px-3 sm:py-2">
+            <div className="relative h-12 w-12 rounded-full border-2 border-slate-600 bg-[#0d1117] sm:h-16 sm:w-16">
               <svg viewBox="0 0 80 80" className="h-full w-full">
                 <circle cx="40" cy="40" r="34" fill="none" stroke="#334155" strokeWidth="4" />
                 <path d="M58 14 A 34 34 0 0 1 70 46" fill="none" stroke="#ef4444" strokeWidth="4" />
@@ -337,11 +349,15 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
                   transform={`rotate(${rpmAngleDeg} 40 40)`}
                 />
                 <circle cx="40" cy="40" r="4" fill="#cbd5e1" />
+                <text x="40" y="64" textAnchor="middle" fill="#fbbf24" fontSize="9" fontWeight="800">
+                  RPM
+                </text>
               </svg>
             </div>
-            <div className="relative h-20 w-20 rounded-full border-2 border-slate-500 bg-[#0d1117]">
+            <div className="relative h-16 w-16 rounded-full border-2 border-amber-400/50 bg-[#0d1117] sm:h-20 sm:w-20">
               <svg viewBox="0 0 90 90" className="h-full w-full">
                 <circle cx="45" cy="45" r="38" fill="none" stroke="#475569" strokeWidth="4" />
+                <path d="M62 15 A 38 38 0 0 1 80 50" fill="none" stroke="#ef4444" strokeWidth="3.2" opacity="0.85" />
                 <line
                   x1="45"
                   y1="45"
@@ -353,7 +369,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
                   transform={`rotate(${speedAngleDeg} 45 45)`}
                 />
                 <circle cx="45" cy="45" r="5" fill="#e2e8f0" />
-                <text x="45" y="68" textAnchor="middle" fill="#38bdf8" fontSize="12" fontWeight="900">
+                <text x="45" y="68" textAnchor="middle" fill="#38bdf8" fontSize="13" fontWeight="900">
                   {Math.round(speedKmh)}
                 </text>
                 <text x="45" y="77" textAnchor="middle" fill="#94a3b8" fontSize="6">
@@ -361,9 +377,21 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
                 </text>
               </svg>
             </div>
-            <div className="overflow-hidden rounded-lg border-2 border-slate-600 bg-black shadow-inner">
-              <canvas ref={gpsCanvasRef} width={110} height={68} className="block h-[68px] w-[110px]" />
-            </div>
+            {vehicleKind !== 'bike' ? (
+              <div className="overflow-hidden rounded-lg border-2 border-slate-600 bg-black shadow-inner">
+                <canvas ref={gpsCanvasRef} width={110} height={68} className="block h-[68px] w-[110px]" />
+              </div>
+            ) : (
+              <div className="hidden flex-col items-center justify-center rounded-lg border border-amber-400/35 bg-black/75 px-2.5 py-1 text-center sm:flex">
+                <span className="text-[9px] font-bold text-amber-300/85">دراجة تكتيكية</span>
+                <span className="text-lg font-black tabular-nums leading-tight text-emerald-300">
+                  {Math.round(speedKmh)}
+                </span>
+                <span className="text-[9px] font-bold text-slate-400">
+                  G{gearMode === 'R' ? 'R' : autoGear} · {onAsphalt ? 'أسفلت' : 'رمال'}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -390,6 +418,28 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
             </button>
           ))}
         </div>
+
+        {/* Mounted Heavy Machine Gun / Turret Fire Button ("إطلاق سلاح العربة") */}
+        {hasMountedWeapon && onFireWeapon && (
+          <button
+            type="button"
+            data-testid="vehicle-weapon-fire-btn"
+            aria-label="إطلاق سلاح العربة"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onFireWeapon(true);
+            }}
+            onPointerUp={() => onFireWeapon(false)}
+            onPointerLeave={() => onFireWeapon(false)}
+            onPointerCancel={() => onFireWeapon(false)}
+            style={{ touchAction: 'none' }}
+            className="flex items-center gap-2 rounded-xl border-2 border-amber-300 bg-gradient-to-b from-red-600/95 to-red-900/95 px-3.5 py-2 text-xs font-black text-white shadow-[0_0_20px_rgba(239,68,68,0.65)] transition active:scale-92 sm:px-4 sm:py-2.5 sm:text-sm"
+          >
+            <Crosshair className="h-4 w-4 text-amber-200 sm:h-5 sm:w-5" />
+            <span dir="rtl">إطلاق سلاح العربة</span>
+          </button>
+        )}
 
         {/* Pedals row: NOS boost (subtle), Brake ("فرامل"), Gas ("وقود") */}
         <div className="flex items-end gap-2.5">

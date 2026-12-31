@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause, BatteryCharging, Settings, Smartphone, Rocket, Crosshair, Video } from 'lucide-react';
+import { Volume2, VolumeX, Pause, BatteryCharging, Settings, Rocket, Crosshair, Video, Users } from 'lucide-react';
 import { AlQadarifEngine, HudSnapshot } from './game/engine';
 import { lockLandscapeFullscreen } from './game/orientation';
 import {
@@ -66,6 +66,7 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   vehicleHandbrake: false,
   vehicleKind: 'vehicle',
   vehicleOnAsphalt: true,
+  hasMountedWeapon: false,
   tankAmmo: 24,
   hitMarkerTimer: 0,
   tabletOpen: false,
@@ -89,6 +90,8 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   squadMenuOpen: false,
   squadOrder: 'hold',
   squadCount: 5,
+  squadMembers: [],
+  nearSquad: false,
   squadSubtitleAr: null,
   enemyKills: 0,
   wantedLevel: 0,
@@ -169,12 +172,14 @@ export default function App() {
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     window.addEventListener('pointerdown', onFirstTap, { once: true, passive: true });
+    window.addEventListener('touchstart', onFirstTap, { once: true, passive: true });
 
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
       window.removeEventListener('pointerdown', onFirstTap);
+      window.removeEventListener('touchstart', onFirstTap);
       engine.dispose();
       engineRef.current = null;
     };
@@ -427,8 +432,12 @@ export default function App() {
 
             {/* Friendly AI Squad Radio Subtitle Banner */}
             {snap.squadSubtitleAr && (
-              <div className="fixed inset-x-0 bottom-20 z-30 flex justify-center px-4">
-                <div className="rounded-lg border border-cyan-400/50 bg-stone-950/85 px-4 py-1.5 text-center text-sm font-extrabold text-cyan-200 shadow-lg">
+              <div
+                className={`fixed inset-x-0 z-30 flex justify-center px-4 ${
+                  snap.traversal === 'vehicle' ? 'top-[76px]' : 'bottom-20'
+                }`}
+              >
+                <div className="rounded-lg border border-cyan-400/50 bg-stone-950/88 px-4 py-1 text-center text-xs font-extrabold text-cyan-200 shadow-lg sm:text-sm">
                   {snap.squadSubtitleAr}
                 </div>
               </div>
@@ -506,9 +515,32 @@ export default function App() {
               </button>
             )}
 
+            {/* Squad Command Button ("قيادة / انضمام") when standing near friendly soldiers */}
+            {snap.traversal === 'foot' && snap.nearSquad && !snap.tabletOpen && !snap.squadMenuOpen && !mapOpen && (
+              <button
+                type="button"
+                data-testid="squad-command-btn"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  engineRef.current?.openSquadMenu();
+                }}
+                className={`pointer-events-auto fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border-2 border-emerald-400/80 bg-[#0d241b]/95 px-4 py-2 text-xs font-black text-emerald-100 shadow-[0_8px_24px_rgba(16,185,129,0.35)] active:scale-95 sm:text-sm ${
+                  showTouchControls ? 'bottom-44 sm:bottom-48' : 'bottom-32'
+                }`}
+              >
+                <Users className="h-4 w-4 text-emerald-300" />
+                <span>قيادة / انضمام</span>
+              </button>
+            )}
+
             {/* Notification Toast */}
             {snap.notificationAr && (
-              <div className="fixed left-1/2 top-[44px] -translate-x-1/2 rounded-lg bg-[#22c5a6] px-4 py-1 text-xs font-black text-[#081916] shadow-lg sm:top-[48px]">
+              <div
+                className={`fixed left-1/2 -translate-x-1/2 rounded-lg bg-[#22c5a6] px-4 py-1 text-xs font-black text-[#081916] shadow-lg ${
+                  snap.traversal === 'vehicle' ? 'top-[46px]' : 'top-[62px] sm:top-[66px]'
+                }`}
+              >
                 {snap.notificationAr}
               </div>
             )}
@@ -642,6 +674,8 @@ export default function App() {
               onToggleRadio={() => engineRef.current?.toggleRadio()}
               onPause={() => engineRef.current?.togglePause()}
               onExit={() => engineRef.current?.triggerInteract()}
+              hasMountedWeapon={snap.hasMountedWeapon}
+              onFireWeapon={(active) => engineRef.current?.setVehicleWeaponFiring(active)}
             />
           )}
         </>
@@ -652,6 +686,9 @@ export default function App() {
         open={snap.squadMenuOpen}
         squadCount={snap.squadCount}
         activeOrder={snap.squadOrder}
+        members={snap.squadMembers}
+        onToggleMember={(id) => engineRef.current?.toggleSquadMember(id)}
+        onToggleAll={(selected) => engineRef.current?.setAllSquadSelected(selected)}
         onSelectOrder={(order) => engineRef.current?.setSquadOrder(order)}
         onClose={() => engineRef.current?.closeSquadMenu()}
       />
@@ -855,28 +892,6 @@ export default function App() {
           <div className="text-xl font-black text-[#f5d287]">{ARABIC_LABELS.map.teleporting}</div>
         </div>
       )}
-
-      {/* ================= PORTRAIT ORIENTATION FALLBACK OVERLAY ================= */}
-      <div
-        dir="rtl"
-        data-testid="portrait-rotate-overlay"
-        className="portrait-rotate-overlay fixed inset-0 z-[100] flex-col items-center justify-center gap-5 bg-[#120e0a]/95 p-6 text-center text-[#fff5e2]"
-      >
-        <div className="flex h-20 w-20 items-center justify-center rounded-2xl border-2 border-[#e5b869]/70 bg-[#1e1710] shadow-xl">
-          <Smartphone className="h-10 w-10 -rotate-90 text-[#e5b869]" />
-        </div>
-        <h2 className="text-xl font-black">يرجى تدوير الهاتف للوضع الأفقي للعب</h2>
-        <p className="max-w-xs text-sm font-semibold text-[#e5d9c5]/85">
-          تعمل اللعبة تلقائياً بالوضع الأفقي لتوفير رؤية أوسع وتحكم أدق دون الحاجة لتفعيل التدوير التلقائي في الهاتف.
-        </p>
-        <button
-          type="button"
-          onClick={() => void lockLandscapeFullscreen()}
-          className="rounded-xl border-2 border-[#f5d287] bg-[#c27b26] px-6 py-3 text-sm font-black text-[#120d08] shadow-lg active:scale-95"
-        >
-          التبديل للوضع الأفقي وملء الشاشة
-        </button>
-      </div>
     </div>
   );
 }

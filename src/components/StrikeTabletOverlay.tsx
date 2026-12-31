@@ -510,8 +510,17 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
     );
   }
 
-  // RUGGED MILITARY TABLET STRIKE MAP (SHARED MAP ENGINE — ENTIRE "المدينة" VISIBLE!)
+  // Compute realistic live telemetry readouts from target pin relative to battery
   const distM = Math.hypot(pin.x - stationX, pin.z - stationZ);
+  const distKm = (distM / 1000).toFixed(1);
+  const azDeg = Math.round(((Math.atan2(pin.x - stationX, -(pin.z - stationZ)) * 180) / Math.PI + 360) % 360);
+  const elevDeg = Math.round(Math.max(18, Math.min(72, 22 + Math.min(1, distM / 12000) * 44)));
+  const latMin = Math.floor(Math.abs(2 + (-pin.z / 7500) * 38)) % 60;
+  const latSec = Math.floor(Math.abs(18 + (pin.z % 60))) % 60;
+  const lonMin = Math.floor(Math.abs(23 + (pin.x / 7500) * 32)) % 60;
+  const lonSec = Math.floor(Math.abs(44 + (pin.x % 60))) % 60;
+  const terrainElev = Math.round(540 + Math.sin(pin.x * 0.0012) * 45 + Math.cos(pin.z * 0.0015) * 32);
+  const isMlrs = system === 'mlrs';
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     dragRef.current = {
@@ -553,104 +562,258 @@ export const StrikeTabletOverlay: React.FC<StrikeTabletOverlayProps> = ({
     }
   };
 
+  const handleLaunchClick = () => {
+    if (ammo <= 0 && system !== 'drone') return;
+    onExecuteStrike(pin.x, pin.z);
+  };
+
+  // Pin projected position inside canvas container (for live glowing red target reticle overlay)
+  const scaleApproxX = zoom / 15800;
+  const scaleApproxZ = zoom / 8600;
+  const reticleX = Math.max(12, Math.min(88, 50 + (pin.x - center.x) * scaleApproxX * 100));
+  const reticleY = Math.max(14, Math.min(86, 50 + (pin.z - center.z) * scaleApproxZ * 100));
+
+  const launcherReadyCount = Math.min(5, Math.max(0, Math.ceil(Math.max(0, ammo) / 4)));
+
   return (
     <div
-      dir="rtl"
+      dir="ltr"
       data-testid="strike-tablet-overlay"
-      className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center bg-black/65 p-2 sm:p-3"
+      className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center bg-black/72 p-1.5 sm:p-3"
       role="dialog"
       aria-label={meta.title}
     >
-      <div className="flex h-full max-h-[96dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border-4 border-[#393b32] bg-[#1e231c] shadow-2xl">
-        {/* Hardware bezel header (shrink-0 — ALWAYS visible on mobile landscape!) */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-500/30 bg-[#272b23] px-3 py-2 text-amber-100 sm:px-4">
+      {/* Rugged olive/charcoal armored military tablet hardware bezel */}
+      <div className="relative flex h-full max-h-[97dvh] w-full max-w-5xl flex-col overflow-hidden rounded-[20px] border-[6px] border-[#3d432e] bg-[#161a14] shadow-[0_0_50px_rgba(0,0,0,0.9),inset_0_0_0_2px_#576043] sm:rounded-[24px] sm:border-[8px]">
+        {/* Corner rubberized armor bumpers */}
+        <div className="pointer-events-none absolute left-1 top-1 h-4 w-4 rounded-tl-xl border-l-2 border-t-2 border-[#6e7758]/70" />
+        <div className="pointer-events-none absolute right-1 top-1 h-4 w-4 rounded-tr-xl border-r-2 border-t-2 border-[#6e7758]/70" />
+        <div className="pointer-events-none absolute bottom-1 left-1 h-4 w-4 rounded-bl-xl border-b-2 border-l-2 border-[#6e7758]/70" />
+        <div className="pointer-events-none absolute bottom-1 right-1 h-4 w-4 rounded-br-xl border-b-2 border-r-2 border-[#6e7758]/70" />
+
+        {/* Top Command Header Bar */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-500/35 bg-[#1b2019] px-3 py-1.5 text-amber-100 sm:px-4 sm:py-2">
           <div className="flex min-w-0 items-center gap-2">
             <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span className="truncate text-sm font-extrabold sm:text-base">{meta.title}</span>
+            <span className="truncate text-[11px] font-black tracking-wider text-[#e8eedd] sm:text-sm">
+              {isMlrs ? (
+                <>
+                  BATTERY CONTROL SYSTEM <span className="text-emerald-400/70">//</span>{' '}
+                  <span className="text-amber-300">MLRS SALVO-5</span>
+                </>
+              ) : (
+                meta.title
+              )}
+            </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded bg-stone-900/90 px-2 py-0.5 text-xs font-bold text-emerald-300">
-              الذخيرة: {ammo}
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <span className="hidden font-mono text-[10px] text-emerald-300/75 sm:inline">
+              GPS: 14°{String(latMin).padStart(2, '0')}′N · 35°{String(lonMin).padStart(2, '0')}′E
             </span>
             <button
               type="button"
               data-testid="tablet-close-btn"
-              aria-label="إغلاق الخريطة"
+              aria-label="إغلاق"
               onClick={onClose}
-              className="flex items-center gap-1 rounded-lg border border-rose-400/80 bg-rose-700/95 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-rose-600 active:scale-95"
+              className="flex items-center gap-1.5 rounded-full border-2 border-red-400/90 bg-red-800/85 px-2.5 py-1 text-[11px] font-black text-white shadow-[0_0_14px_rgba(239,68,68,0.55)] transition hover:bg-red-700 active:scale-95"
             >
-              <X className="h-4 w-4" />
-              <span>إغلاق</span>
+              <X className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <span dir="rtl">إغلاق</span>
             </button>
           </div>
         </div>
 
-        {/* Interactive shared tactical canvas map (flex-1 min-h-0 guarantees header & footer NEVER clip!) */}
-        <div className="relative min-h-0 flex-1 overflow-hidden bg-[#141a15]">
-          <canvas
-            ref={canvasRef}
-            width={780}
-            height={410}
-            data-testid="strike-tablet-map-canvas"
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            onPointerCancel={handleCanvasPointerUp}
-            className="block h-full w-full cursor-crosshair touch-none"
-          />
-          <div className="absolute left-2.5 top-2.5 flex flex-col gap-1.5">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(6, z * 1.45))}
-              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-1.5 text-emerald-200 active:scale-95 sm:p-2"
-              aria-label="تكبير"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.85, z / 1.45))}
-              className="rounded-lg border border-emerald-500/40 bg-stone-950/85 p-1.5 text-emerald-200 active:scale-95 sm:p-2"
-              aria-label="تصغير"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="pointer-events-none absolute right-2.5 top-2.5 rounded-md border border-amber-400/35 bg-stone-950/85 px-2.5 py-1 text-[10px] font-semibold text-amber-100 sm:text-[11px]">
-            انقر على الخريطة لتثبيت الهدف • اسحب للتحريك
-          </div>
-        </div>
+        {/* Main Screen Area: Left Battery Status Rail + Dark Satellite Map Canvas */}
+        <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[#0e120d]">
+          {/* LEFT RAIL: 5-Launcher MLRS Battery Status & Telemetry (always crisp & compact on mobile landscape!) */}
+          <div className="flex w-[142px] shrink-0 flex-col justify-between border-r border-emerald-500/30 bg-[#141913]/96 p-2 text-emerald-200 sm:w-[218px] sm:p-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[9px] font-black tracking-wide sm:text-[10px]">
+                <span className="text-emerald-300">
+                  {isMlrs ? `BATTERY 01 - 05: ${launcherReadyCount > 0 ? 'READY' : 'EMPTY'}` : 'SYSTEM STATUS'}
+                </span>
+              </div>
 
-        {/* Telemetry & Fire controls footer (shrink-0 — ALWAYS visible!) */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 bg-[#23281f] px-3 py-2 text-xs text-stone-200 sm:px-4 sm:py-2.5">
-          <div className="flex flex-wrap items-center gap-2 font-bold sm:gap-3">
-            <span className="flex items-center gap-1 text-red-300">
-              <Target className="h-4 w-4" />
-              المدى: {formatRangeAr(distM)}
-            </span>
-            <span className="text-amber-200">نصف قطر الانفجار: {meta.blastRadiusM} م</span>
+              {/* 5 Mini MLRS Launcher Icons */}
+              {isMlrs && (
+                <div className="grid grid-cols-5 gap-1 rounded border border-emerald-500/30 bg-black/45 p-1">
+                  {[0, 1, 2, 3, 4].map((idx) => {
+                    const ready = idx < launcherReadyCount;
+                    return (
+                      <svg
+                        key={idx}
+                        viewBox="0 0 28 20"
+                        className={`h-4 w-full sm:h-5 ${ready ? 'text-emerald-400' : 'text-stone-600'}`}
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <rect x="2" y="10" width="22" height="5" rx="1" />
+                        <rect x="17" y="6" width="7" height="5" rx="1" />
+                        <polygon points="3,10 14,2 17,5 6,11" />
+                        <circle cx="6" cy="16" r="2.2" />
+                        <circle cx="13" cy="16" r="2.2" />
+                        <circle cx="21" cy="16" r="2.2" />
+                      </svg>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 5 Individual Launcher Ready Status Bars */}
+              <div className="space-y-1">
+                {[0, 1, 2, 3, 4].map((idx) => {
+                  const ready = isMlrs ? idx < launcherReadyCount : ammo > 0;
+                  return (
+                    <div
+                      key={idx}
+                      className="rounded border border-emerald-500/25 bg-[#0f1510] px-1.5 py-0.5 sm:px-2 sm:py-1"
+                    >
+                      <div className="flex items-center justify-between text-[8px] font-bold sm:text-[9px]">
+                        <span className={ready ? 'text-emerald-300' : 'text-rose-400'}>
+                          {isMlrs ? `LAUNCHER ${idx + 1}: ${ready ? 'READY' : 'EMPTY'}` : `UNIT ${idx + 1}: ${ready ? 'ONLINE' : 'OFF'}`}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 grid grid-cols-6 gap-0.5">
+                        {[0, 1, 2, 3, 4, 5].map((b) => (
+                          <div
+                            key={b}
+                            className={`h-1 rounded-[1px] sm:h-1.5 ${ready ? 'bg-emerald-400 shadow-[0_0_4px_rgba(52,211,153,0.7)]' : 'bg-stone-700/60'}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bottom Left Ammo / Azimuth / Elevation Telemetry */}
+            <div className="mt-1 space-y-1 border-t border-emerald-500/25 pt-1.5 font-mono">
+              <div className="flex items-center justify-between text-[9px] sm:text-[10px]">
+                <span className="text-emerald-400/75">AMMO</span>
+                <span className="font-black text-amber-300 tabular-nums">{ammo} RKT</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 text-[9px] sm:text-[10px]">
+                <div className="rounded border border-emerald-500/20 bg-black/45 px-1.5 py-0.5">
+                  <div className="text-[7px] text-emerald-400/70">AZIMUTH</div>
+                  <div className="font-black text-white tabular-nums">{azDeg}° 00′</div>
+                </div>
+                <div className="rounded border border-emerald-500/20 bg-black/45 px-1.5 py-0.5">
+                  <div className="text-[7px] text-emerald-400/70">ELEV</div>
+                  <div className="font-black text-white tabular-nums">{elevDeg}° 00′</div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {system === 'drone' && (
+
+          {/* CENTER/RIGHT: Dark Satellite Tactical Map Canvas + Glowing Red Target Reticle */}
+          <div className="relative min-w-0 flex-1 overflow-hidden bg-[#101611]">
+            <canvas
+              ref={canvasRef}
+              width={780}
+              height={420}
+              data-testid="strike-tablet-map-canvas"
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+              className="block h-full w-full cursor-crosshair touch-none brightness-[0.82] contrast-[1.15] saturate-[0.65]"
+            />
+
+            {/* Subtle tactical radar range rings overlay */}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-35">
+              <div className="h-[38%] aspect-square rounded-full border border-emerald-300/60" />
+              <div className="absolute h-[66%] aspect-square rounded-full border border-dashed border-emerald-300/50" />
+              <div className="absolute h-[94%] aspect-square rounded-full border border-emerald-300/40" />
+              <div className="absolute inset-x-0 top-1/2 h-px bg-emerald-300/35" />
+              <div className="absolute inset-y-0 left-1/2 w-px bg-emerald-300/35" />
+            </div>
+
+            {/* Glowing Red Target Lock Crosshair Reticle + Live Coordinates Box */}
+            <div
+              className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${reticleX}%`, top: `${reticleY}%` }}
+            >
+              <div className="relative flex h-20 w-20 items-center justify-center rounded-full border-2 border-red-500/95 shadow-[0_0_24px_rgba(239,68,68,0.85),inset_0_0_16px_rgba(239,68,68,0.45)] sm:h-24 sm:w-24">
+                <Crosshair className="h-8 w-8 text-red-500 drop-shadow-[0_0_6px_rgba(239,68,68,1)] sm:h-10 sm:w-10" />
+                <div className="absolute left-full top-3 ml-2 hidden whitespace-nowrap rounded border border-amber-400/50 bg-[#121611]/90 px-1.5 py-0.5 font-mono text-[8px] leading-tight text-amber-100 shadow-lg sm:block">
+                  <div className="font-black text-amber-300">TARGET LOCK:</div>
+                  <div>14°{String(latMin).padStart(2, '0')}′{String(latSec).padStart(2, '0')}″N, 35°{String(lonMin).padStart(2, '0')}′{String(lonSec).padStart(2, '0')}″E</div>
+                  <div>ELEV: {terrainElev}m // <span className="font-black text-red-300">RANGE: {distKm} km</span></div>
+                </div>
+              </div>
+            </div>
+
+            {/* Zoom buttons */}
+            <div className="absolute left-2 top-2 z-20 flex flex-col gap-1.5">
               <button
                 type="button"
-                onClick={onToggleDroneCamera}
-                className="flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-800 px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 sm:px-3.5 sm:py-2"
+                onClick={() => setZoom((z) => Math.min(6, z * 1.45))}
+                className="rounded-lg border border-emerald-500/45 bg-stone-950/88 p-1.5 text-emerald-200 active:scale-95"
+                aria-label="تكبير"
               >
-                <Video className="h-4 w-4" />
-                <span>طيران مباشر</span>
+                <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
-            )}
-            <button
-              type="button"
-              data-testid="tablet-fire-btn"
-              disabled={ammo <= 0 && system !== 'drone'}
-              onClick={() => onExecuteStrike(pin.x, pin.z)}
-              className="flex items-center gap-1.5 rounded-lg border border-red-400/70 bg-red-700 px-4 py-1.5 text-xs font-extrabold text-white disabled:opacity-45 active:scale-95 sm:py-2"
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.85, z / 1.45))}
+                className="rounded-lg border border-emerald-500/45 bg-stone-950/88 p-1.5 text-emerald-200 active:scale-95"
+                aria-label="تصغير"
+              >
+                <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+            </div>
+
+            {/* Compact Arabic hint pill */}
+            <div
+              dir="rtl"
+              className="pointer-events-none absolute right-2 top-2 z-20 rounded border border-amber-400/40 bg-stone-950/85 px-2 py-0.5 text-[9px] font-bold text-amber-100 sm:text-[10px]"
             >
-              <Rocket className="h-4 w-4" />
-              <span>{meta.btnLabel}</span>
-            </button>
+              انقر لتثبيت الهدف • اسحب للتحريك
+            </div>
+
+            {/* Bottom Control Footer Overlaid cleanly inside Map Screen */}
+            <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 border-t border-emerald-500/30 bg-[#141913]/92 px-2.5 py-1.5 sm:px-3.5 sm:py-2">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] font-bold text-emerald-200 sm:text-xs">
+                <span className="flex items-center gap-1 rounded border border-emerald-500/35 bg-black/50 px-2 py-0.5">
+                  <Target className="h-3.5 w-3.5 text-red-400" />
+                  <span className="text-red-300 tabular-nums">{formatRangeAr(distM)}</span>
+                </span>
+                <span className="hidden rounded border border-emerald-500/30 bg-black/45 px-2 py-0.5 text-emerald-300 sm:inline">
+                  {isMlrs ? 'SALVO MODE: SYNCED' : `BLAST: ${meta.blastRadiusM}m`}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {system === 'drone' && (
+                  <button
+                    type="button"
+                    onClick={onToggleDroneCamera}
+                    className="flex items-center gap-1 rounded-lg border border-emerald-400/70 bg-emerald-800 px-3 py-1.5 text-[11px] font-black text-white active:scale-95"
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    <span dir="rtl">طيران مباشر</span>
+                  </button>
+                )}
+                <div className="flex flex-col items-end">
+                  {isMlrs && (
+                    <span className="mb-0.5 font-mono text-[8px] font-bold tracking-wider text-amber-300/90 sm:text-[9px]">
+                      SALVO SELECT: {Math.min(5, Math.max(0, ammo))} ROCKETS
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="tablet-fire-btn"
+                    disabled={ammo <= 0 && system !== 'drone'}
+                    onClick={handleLaunchClick}
+                    className="flex items-center gap-2 rounded-lg border-2 border-red-300/95 bg-gradient-to-b from-[#ef4444] via-[#dc2626] to-[#991b1b] px-5 py-1.5 text-xs font-black text-white shadow-[0_0_22px_rgba(239,68,68,0.85)] transition hover:brightness-110 disabled:opacity-40 active:scale-95 sm:px-7 sm:py-2 sm:text-sm"
+                  >
+                    <Rocket className="h-4 w-4" />
+                    <span className="tracking-wider">{isMlrs ? 'LAUNCH · إطلاق' : meta.btnLabel}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
