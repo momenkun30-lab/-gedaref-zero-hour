@@ -231,3 +231,67 @@ test('flagpole and tree colliders stop ground vehicles solidly', () => {
   }
   assert.ok(s.z > -4.4, `vehicle should be blocked by flagpole collider, got z=${s.z}`);
 });
+
+test('Neutral (N) gear revs engine RPM high with zero forward thrust', () => {
+  const s = createVehiclePhysicsState(0, 0, 0);
+  assert.equal(tryShiftGearMode(s, 'N'), true);
+  assert.equal(s.gearMode, 'N');
+  for (let i = 0; i < 40; i++) {
+    stepVehiclePhysics(
+      s,
+      'pickup',
+      { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: i * 0.04 },
+      0.04,
+      [],
+    );
+  }
+  assert.ok(s.rpm > 0.85, `expected high free-rev RPM in N, got ${s.rpm}`);
+  assert.ok(Math.abs(s.vForward) < 0.05 && Math.abs(s.z) < 0.05, `vehicle must stay stationary in N, got v=${s.vForward}, z=${s.z}`);
+});
+
+test('desert sand stuck triggers only at low speed in RWD and clears immediately with 4WD', () => {
+  // Fast driving in RWD must NOT get stuck
+  const fast = createVehiclePhysicsState(0, 0, 0, 'rwd');
+  fast.vForward = 12;
+  fast.vz = -12;
+  for (let i = 0; i < 50; i++) {
+    stepVehiclePhysics(
+      fast,
+      'pickup',
+      { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: false, elapsedTime: i * 0.04 },
+      0.04,
+      [],
+    );
+  }
+  assert.equal(fast.isStuck, false, 'fast desert driving must never get stuck');
+
+  // Slow start in soft sand in RWD while holding gas gets stuck (simulate heavy slope/low speed)
+  const slow = createVehiclePhysicsState(0, 0, 0, 'rwd');
+  for (let i = 0; i < 45; i++) {
+    // Keep speed capped low as if trying to creep from standstill in deep sand
+    slow.vx *= 0.2;
+    slow.vz *= 0.2;
+    stepVehiclePhysics(
+      slow,
+      'pickup',
+      { gas: 0.45, brake: 0, steerInput: 0, handbrake: false, onAsphalt: false, elapsedTime: i * 0.04 },
+      0.04,
+      [],
+    );
+  }
+  assert.equal(slow.isStuck, true, 'creeping slowly in soft sand in RWD must trigger isStuck');
+
+  // Enabling 4WD immediately releases the vehicle and lets it pull away cleanly
+  slow.driveMode = '4wd';
+  for (let i = 0; i < 20; i++) {
+    stepVehiclePhysics(
+      slow,
+      'pickup',
+      { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: false, elapsedTime: 2 + i * 0.04 },
+      0.04,
+      [],
+    );
+  }
+  assert.equal(slow.isStuck, false, 'enabling 4WD must immediately unstick vehicle');
+  assert.ok(slow.vForward > 3.0, `vehicle must accelerate out of sand in 4WD, got ${slow.vForward}`);
+});

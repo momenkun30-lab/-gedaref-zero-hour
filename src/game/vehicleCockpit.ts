@@ -16,7 +16,7 @@ export interface CockpitUpdateState {
   speedKmh: number;
   rpm01: number;
   steerAngle01: number;
-  gearMode: 'D' | 'R';
+  gearMode: 'D' | 'R' | 'N';
   autoGear: number;
   driveMode: 'rwd' | '4wd';
   handbrake: boolean;
@@ -172,7 +172,7 @@ function drawAnalogGaugeCluster(
   ctx.strokeStyle = '#22c55e';
   ctx.strokeRect(344, 198, 72, 24);
   ctx.fillStyle = '#4ade80';
-  ctx.fillText(s.gearMode === 'R' ? 'R' : `D${s.autoGear}`, 380, 211);
+  ctx.fillText(s.gearMode === 'R' ? 'R' : s.gearMode === 'N' ? 'N' : `D${s.autoGear}`, 380, 211);
 
   // Tactical warning lamps (4WD, lights, handbrake)
   const lamps: Array<[number, string, boolean, string]> = [
@@ -300,11 +300,80 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
   root.add(grabR);
 
   // Left & Right lower door sills so side mirrors sit flush on armored doors
-  const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.72), oliveSteelMat);
-  doorL.position.set(-0.68, -0.44, -0.42);
-  const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.72), oliveSteelMat);
-  doorR.position.set(1.30, -0.44, -0.42);
+  const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 1.55), oliveSteelMat);
+  doorL.position.set(-0.68, -0.40, -0.02);
+  const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 1.55), oliveSteelMat);
+  doorR.position.set(1.30, -0.40, -0.02);
   root.add(doorL, doorR);
+
+  // Full 360° Cabin Enclosure (Roof Liner, B-Pillars, Side Door Trim, Seats, Rear Bulkhead & Window)
+  const linerMat = new THREE.MeshStandardMaterial({ color: 0x2f332d, roughness: 0.94, metalness: 0.04 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x3b3d35, roughness: 0.92, metalness: 0.05 });
+
+  // Roof liner spanning front header to rear cabin
+  const roofLiner = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.08, 2.26), linerMat);
+  roofLiner.position.set(0.31, 0.52, 0.24);
+  root.add(roofLiner);
+
+  // Overhead dome light housing
+  const domeLight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.03, 0.14),
+    new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+  );
+  domeLight.position.set(0.31, 0.47, 0.12);
+  root.add(domeLight);
+
+  // Left & Right B-pillars flanking well behind the driver & passenger seats
+  const bPillarGeo = new THREE.BoxGeometry(0.14, 1.12, 0.20);
+  const bPillarL = new THREE.Mesh(bPillarGeo, oliveSteelMat);
+  bPillarL.position.set(-0.66, -0.02, 0.92);
+  const bPillarR = new THREE.Mesh(bPillarGeo, oliveSteelMat);
+  bPillarR.position.set(1.28, -0.02, 0.92);
+  root.add(bPillarL, bPillarR);
+
+  // Lower door interior panels & armrests
+  const panelL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.46, 1.72), dashMat);
+  panelL.position.set(-0.61, -0.38, 0.16);
+  const panelR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.46, 1.72), dashMat);
+  panelR.position.set(1.23, -0.38, 0.16);
+  root.add(panelL, panelR);
+
+  // Rear cabin bulkhead lower wall + left/right corners + top beam (leaves rear window wide open!)
+  const rearLower = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.56, 0.12), oliveSteelMat);
+  rearLower.position.set(0.31, -0.44, 1.24);
+  const rearTop = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.18, 0.14), oliveSteelMat);
+  rearTop.position.set(0.31, 0.42, 1.24);
+  const rearCornerL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.72, 0.12), oliveSteelMat);
+  rearCornerL.position.set(-0.50, 0.08, 1.24);
+  const rearCornerR = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.72, 0.12), oliveSteelMat);
+  rearCornerR.position.set(1.12, 0.08, 1.24);
+  root.add(rearLower, rearTop, rearCornerL, rearCornerR);
+
+  // Rear window protective cross-bars (classic armored MRAP / technical look)
+  for (const bx of [-0.08, 0.31, 0.70]) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.56, 6), trimMetalMat);
+    bar.position.set(bx, 0.12, 1.22);
+    root.add(bar);
+  }
+
+  // Cabin floor & center console tunnel (tucked cleanly below dashboard — zero dash protrusion!)
+  const floorMat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 2.18), rubberMat);
+  floorMat.position.set(0.31, -0.70, 0.18);
+  const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.72), dashMat);
+  consoleBox.position.set(0.38, -0.60, 0.18);
+  root.add(floorMat, consoleBox);
+
+  // Driver & Front Passenger Tactical Seats (spacious backrests + cushions + headrests!)
+  for (const sx of [-0.04, 0.78]) {
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.10, 0.46), seatMat);
+    cushion.position.set(sx, -0.58, 0.44);
+    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.52, 0.10), seatMat);
+    backrest.position.set(sx, -0.30, 0.72);
+    backrest.rotation.x = 0.14;
+    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.08), rubberMat);
+    headrest.position.set(sx, 0.02, 0.77);
+    root.add(cushion, backrest, headrest);
+  }
 
   // Dual resting windshield wipers along bottom glass seam
   const wiperGeo = new THREE.BoxGeometry(0.56, 0.016, 0.018);
@@ -528,6 +597,8 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
   let mirrorTick = 0;
   let lastGpsDraw = -1;
   let lastDashDraw = -1;
+  const prevViewport = new THREE.Vector4();
+  const prevScissor = new THREE.Vector4();
 
   return {
     root,
@@ -586,8 +657,6 @@ export function buildArmoredCockpitSystem(texPack: ProceduralTexturePack): Armor
       const prevTarget = renderer.getRenderTarget();
       const prevShadow = renderer.shadowMap.autoUpdate;
       const prevAutoClear = renderer.autoClear;
-      const prevViewport = new THREE.Vector4();
-      const prevScissor = new THREE.Vector4();
       const prevScissorTest = renderer.getScissorTest();
       renderer.getViewport(prevViewport);
       renderer.getScissor(prevScissor);

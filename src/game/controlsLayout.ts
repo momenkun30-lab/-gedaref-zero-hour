@@ -132,5 +132,81 @@ export function getControlStyle(layout: ControlsLayoutMap | undefined, id: Contr
   };
 }
 
+// =========================================================
+// Persistent Steering Control Mode Selector
+// =========================================================
+export type ControlMode = 'wheel' | 'buttons' | 'tilt';
+const CONTROL_MODE_KEY = 'gedaref_control_mode_v1';
+
+export function loadControlMode(): ControlMode {
+  if (typeof window === 'undefined' || !window.localStorage) return 'wheel';
+  try {
+    const raw = window.localStorage.getItem(CONTROL_MODE_KEY);
+    if (raw === 'wheel' || raw === 'buttons' || raw === 'tilt') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'wheel';
+}
+
+export function saveControlMode(mode: ControlMode): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CONTROL_MODE_KEY, mode);
+  } catch {
+    // ignore quota errors
+  }
+}
+
+// =========================================================
+// Persistent Multi-Bus Audio Volumes
+// =========================================================
+export interface AudioVolumes {
+  master: number;   // 0..1
+  ambient: number;  // 0..1 (desert wind & siren bed — low by default!)
+  sfx: number;      // 0..1 (weapons, explosions, UI, radio)
+  vehicles: number; // 0..1 (engines, revving, tires, gravel, horn)
+}
+
+export const DEFAULT_AUDIO_VOLUMES: AudioVolumes = {
+  master: 0.78,
+  ambient: 0.16,
+  sfx: 0.85,
+  vehicles: 0.82,
+};
+
+const AUDIO_VOL_KEY = 'gedaref_audio_volumes_v1';
+
+export function clampAudioVolumes(v: Partial<AudioVolumes>): AudioVolumes {
+  const c = (n: unknown, fb: number) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fb;
+  return {
+    master: c(v.master, DEFAULT_AUDIO_VOLUMES.master),
+    ambient: c(v.ambient, DEFAULT_AUDIO_VOLUMES.ambient),
+    sfx: c(v.sfx, DEFAULT_AUDIO_VOLUMES.sfx),
+    vehicles: c(v.vehicles, DEFAULT_AUDIO_VOLUMES.vehicles),
+  };
+}
+
+export function loadAudioVolumes(): AudioVolumes {
+  if (typeof window === 'undefined' || !window.localStorage) return { ...DEFAULT_AUDIO_VOLUMES };
+  try {
+    const raw = window.localStorage.getItem(AUDIO_VOL_KEY);
+    if (!raw) return { ...DEFAULT_AUDIO_VOLUMES };
+    return clampAudioVolumes(JSON.parse(raw) as Partial<AudioVolumes>);
+  } catch {
+    return { ...DEFAULT_AUDIO_VOLUMES };
+  }
+}
+
+export function saveAudioVolumes(vols: AudioVolumes): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(AUDIO_VOL_KEY, JSON.stringify(clampAudioVolumes(vols)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 // Type-only safe import avoidance for node:test execution
 import type React from 'react';

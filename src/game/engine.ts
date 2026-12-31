@@ -77,6 +77,8 @@ import {
 import { CombatVfxSystem } from './combatVfx';
 import { buildDirtBikeRig } from './dirtBike';
 import { buildLandCruiserVxrRig } from './landCruiserModel';
+import { buildVartaImvRig } from './vartaImvModel';
+import { buildZaazRig } from './zaazModel';
 import {
   buildGedarefTechnicalRig,
   buildWarehouseMrapRig,
@@ -157,7 +159,9 @@ export interface HudSnapshot {
   vehicleHandbrake: boolean;
   vehicleKind: GroundVehicleKind;
   vehicleOnAsphalt: boolean;
+  vehicleStuck: boolean;
   hasMountedWeapon: boolean;
+  hasNativeInterior: boolean;
   tankAmmo: number;
   hitMarkerTimer: number;
   tabletOpen: boolean;
@@ -548,6 +552,10 @@ export class AlQadarifEngine {
   private vehicleHornActive = false;
   private vehicleHornKey = false;
   private lastVehicleOnAsphalt = true;
+  private interiorYawOffset = 0;
+  private interiorPitchOffset = 0;
+  private exhaustAccum = 0;
+  private _otherVehiclesBuf: Array<{ x: number; z: number; kind: GroundVehicleKind }> = [];
   private tankAmmo = 24;
   private tankCooldown = 0;
   private tankRecoil = 0;
@@ -654,7 +662,7 @@ export class AlQadarifEngine {
     this.scene.fog = new THREE.FogExp2(0xc99c6d, 0.00055);
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(68, w / h, 0.12, 9500);
+    this.camera = new THREE.PerspectiveCamera(68, w / h, 0.08, 9500);
     this.scene.add(this.camera);
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
@@ -704,7 +712,8 @@ export class AlQadarifEngine {
     this.buildPlayerAndWeapons();
     this.cockpit = buildArmoredCockpitSystem(this.texPack);
     this.cockpit.setVisible(false);
-    this.camera.add(this.cockpit.root);
+    // Anchor cockpit in scene (vehicle world/local space) so full 360° head rotation inspects doors, roof, seats & rear cabin!
+    this.scene.add(this.cockpit.root);
     this.applyTimeOfDay(this.timeOfDay);
     this.applyQuality(this.quality);
     this.shiftFloatingOriginTo(this.playerX, this.playerZ);
@@ -815,6 +824,8 @@ export class AlQadarifEngine {
         this.weaponRig.visible = false;
         this.thirdPersonAvatar.visible = false;
         this.thirdPerson = true;
+        this.interiorYawOffset = 0;
+        this.interiorPitchOffset = 0;
         this.yaw = target.yaw;
         this.shiftFloatingOriginTo(target.worldX, target.worldZ);
         if (target.kind !== 'jet') {
@@ -852,14 +863,16 @@ export class AlQadarifEngine {
           this.weaponRig.visible = !v;
         } else if (this.traversal === 'vehicle' && this.activeVehicle) {
           this.activeVehicle.mesh.visible = true;
-          this.cockpit?.setVisible(!v && this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike');
+          const nativeCab = Boolean(this.activeVehicle.rig?.hasNativeInterior);
+          this.cockpit?.setVisible(!v && !nativeCab && this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike');
         }
         this.emitSnapshot();
       },
       setCockpitView: (cockpitOn: boolean) => {
         this.thirdPerson = !cockpitOn;
         if (this.traversal === 'vehicle' && this.activeVehicle) {
-          const hasCockpit = this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike';
+          const nativeCab = Boolean(this.activeVehicle.rig?.hasNativeInterior);
+          const hasCockpit = !nativeCab && this.activeVehicle.kind !== 'tank' && this.activeVehicle.kind !== 'bike';
           this.activeVehicle.mesh.visible = !(cockpitOn && hasCockpit);
           this.cockpit?.setVisible(cockpitOn && hasCockpit);
           if (cockpitOn && hasCockpit && this.activeVehicle.physics) {
@@ -1966,7 +1979,7 @@ export class AlQadarifEngine {
       withLiveReflector: isFriendly,
     });
 
-    const plaza4x4Rig = buildTacticalVehicle(this.texPack, faction);
+    const plaza4x4Rig = buildVartaImvRig(this.texPack);
     const p4x = hq.x + 15.8;
     const p4z = plazaFrontZ - (isFriendly ? 3.5 : -3.5);
     const p4Yaw = isFriendly ? 0.28 : Math.PI - 0.28;
@@ -2046,6 +2059,35 @@ export class AlQadarifEngine {
         throttle: 0,
         hp: 300,
         maxHp: 300,
+      });
+
+      // User's Soviet ZaAZ-S844W (.glb) parked cleanly on the open tiled plaza to the LEFT side of the HQ tank!
+      const zaazRig = buildZaazRig(this.texPack);
+      const zzX = hq.x - 23.8;
+      const zzZ = plazaFrontZ - 3.5;
+      const zzYaw = -0.18;
+      const zzPose = sampleFourWheelPose(zzX, zzZ, zzYaw, zaazRig.wheelPositions.fl, zaazRig.wheelPositions.fr, zaazRig.wheelPositions.rl, zaazRig.wheelPositions.rr);
+      zaazRig.group.position.set(zzX, zzPose.chassisY, zzZ);
+      zaazRig.group.rotation.y = zzYaw;
+      zaazRig.bodyGroup.rotation.set(zzPose.pitch, 0, -zzPose.roll);
+      this.worldGroup.add(zaazRig.group);
+      this.vehicles.push({
+        id: `${hq.id}-zaaz`,
+        kind: 'vehicle',
+        faction,
+        mesh: zaazRig.group,
+        rig: zaazRig,
+        physics: createVehiclePhysicsState(zzX, zzZ, zzYaw),
+        worldX: zzX,
+        worldY: zzPose.chassisY,
+        worldZ: zzZ,
+        yaw: zzYaw,
+        pitch: zzPose.pitch,
+        roll: zzPose.roll,
+        speed: 0,
+        throttle: 0,
+        hp: 180,
+        maxHp: 180,
       });
     }
 
@@ -2576,20 +2618,20 @@ export class AlQadarifEngine {
       // Hero canopy row (4 extracted vehicles)
       { idSuffix: 'gedaref-tech', kind: 'pickup', xOff: -24, zOff: 0, build: () => buildGedarefTechnicalRig() },
       { idSuffix: 'tech-pickup', kind: 'pickup', xOff: -8, zOff: 0, build: () => buildWarehouseTechnicalPickupRig() },
-      { idSuffix: 'mrap-desert', kind: 'vehicle', xOff: 8, zOff: 0, build: () => buildWarehouseMrapRig() },
+      { idSuffix: 'mrap-desert', kind: 'vehicle', xOff: 8, zOff: 0, build: () => buildVartaImvRig(this.texPack) },
       { idSuffix: 'truck-6x6', kind: 'truck', xOff: 24, zOff: 0, build: () => buildWarehouseTruck6x6Rig() },
-      // West staging row (extra weaponized MRAPs & technical pickups)
-      { idSuffix: 'mrap-west-1', kind: 'vehicle', xOff: -58, zOff: -4, build: () => buildWarehouseMrapRig() },
+      // West staging row (extra weaponized Varta IMV MRAPs & technical pickups)
+      { idSuffix: 'mrap-west-1', kind: 'vehicle', xOff: -58, zOff: -4, build: () => buildVartaImvRig(this.texPack) },
       { idSuffix: 'tech-west-1', kind: 'pickup', xOff: -46, zOff: -4, build: () => buildGedarefTechnicalRig() },
       { idSuffix: 'truck-west-1', kind: 'truck', xOff: -58, zOff: 34, build: () => buildWarehouseTruck6x6Rig() },
       { idSuffix: 'pickup-west-2', kind: 'pickup', xOff: -44, zOff: 34, build: () => buildWarehouseTechnicalPickupRig() },
-      // South ready row (extra MRAPs & Armored Tanks)
-      { idSuffix: 'mrap-south-1', kind: 'vehicle', xOff: -18, zOff: 36, build: () => buildWarehouseMrapRig() },
+      // South ready row (extra Varta IMV MRAPs & Armored Tanks)
+      { idSuffix: 'mrap-south-1', kind: 'vehicle', xOff: -18, zOff: 36, build: () => buildVartaImvRig(this.texPack) },
       { idSuffix: 'tech-south-1', kind: 'pickup', xOff: -4, zOff: 36, build: () => buildWarehouseTechnicalPickupRig() },
       { idSuffix: 'tank-depot-1', kind: 'tank', xOff: 22, zOff: 36, build: () => (isFriendly ? buildTankRig(this.texPack, faction) : buildEnemyTankRig(this.texPack)) },
       { idSuffix: 'tank-depot-2', kind: 'tank', xOff: 38, zOff: 36, build: () => (isFriendly ? buildTankRig(this.texPack, faction) : buildEnemyTankRig(this.texPack)) },
       // East utility row
-      { idSuffix: 'mrap-east-1', kind: 'vehicle', xOff: 48, zOff: 0, build: () => buildWarehouseMrapRig() },
+      { idSuffix: 'mrap-east-1', kind: 'vehicle', xOff: 48, zOff: 0, build: () => buildVartaImvRig(this.texPack) },
     ];
     for (const ws of warehouseSpecs) {
       const vx = mp.x + ws.xOff;
@@ -4453,6 +4495,10 @@ export class AlQadarifEngine {
     }
     if (this.traversal === 'vehicle' && this.activeVehicle?.kind === 'tank') {
       this.applyTankTurretLook(dx, dy);
+    } else if (this.traversal === 'vehicle' && !this.thirdPerson && this.activeVehicle) {
+      // Full 360° unrestricted horizontal head look inside EVERY vehicle interior cabin!
+      this.interiorYawOffset -= dx * 0.0062;
+      this.interiorPitchOffset = Math.max(-1.12, Math.min(1.12, this.interiorPitchOffset - dy * 0.0052));
     } else {
       this.applyLookDelta(dx, dy);
     }
@@ -4523,6 +4569,20 @@ export class AlQadarifEngine {
     this.emitSnapshot();
   }
 
+  public getAudioVolumes(): { master: number; ambient: number; sfx: number; vehicles: number } {
+    return this.sound.getVolumes();
+  }
+
+  public setAudioVolumes(next: Partial<{ master: number; ambient: number; sfx: number; vehicles: number }>): {
+    master: number;
+    ambient: number;
+    sfx: number;
+    vehicles: number;
+  } {
+    this.sound.unlock();
+    return this.sound.setVolumes(next);
+  }
+
   public switchWeapon(id: WeaponId): void {
     if (this.weaponId === id) return;
     this.weaponId = id;
@@ -4554,6 +4614,8 @@ export class AlQadarifEngine {
 
   public togglePerspective(): void {
     this.thirdPerson = !this.thirdPerson;
+    this.interiorYawOffset = 0;
+    this.interiorPitchOffset = 0;
     this.thirdPersonAvatar.visible = this.thirdPerson && this.traversal === 'foot';
     this.weaponRig.visible = !this.thirdPerson && this.traversal === 'foot';
     if (this.traversal === 'vehicle' && this.activeVehicle && this.thirdPerson) {
@@ -4630,7 +4692,9 @@ export class AlQadarifEngine {
     this.sound.unlock();
     if (tryShiftGearMode(p, gear)) {
       this.sound.playGearShiftClunk();
-      this.notify(gear === 'R' ? 'الغيار: رجوع' : 'الغيار: أمام');
+      this.notify(
+        gear === 'R' ? 'الغيار: رجوع (R)' : gear === 'N' ? 'الغيار: فاضي (N) — اضغط وقود للرفع' : 'الغيار: أمام (D)',
+      );
     } else {
       this.notify('خفف السرعة لتغيير الغيار');
     }
@@ -4981,6 +5045,8 @@ export class AlQadarifEngine {
       this.vehicleTouchBrake = false;
       this.vehicleTouchHandbrake = false;
       this.vehicleTouchSteer = 0;
+      this.interiorYawOffset = 0;
+      this.interiorPitchOffset = 0;
       this.vehicleWeaponFiring = false;
       this.tankTouchFwd = 0;
       this.tankTouchTurn = 0;
@@ -5691,12 +5757,13 @@ export class AlQadarifEngine {
         this.colorGradingPass.uniforms.uThermal.value =
           this.tabletOpen && this.droneCameraActive && this.droneThermal ? 1.0 : 0.0;
       }
-      // Render 3 real-time cockpit mirrors (disabled on tank & dirt bike!)
+      // Render 3 real-time cockpit mirrors (disabled on tank, dirt bike & real native-interior GLB vehicles!)
       const showCockpit = Boolean(
         this.cockpit &&
         this.traversal === 'vehicle' &&
         !this.thirdPerson &&
         this.activeVehicle &&
+        !this.activeVehicle.rig?.hasNativeInterior &&
         this.activeVehicle.kind !== 'tank' &&
         this.activeVehicle.kind !== 'bike',
       );
@@ -6328,13 +6395,14 @@ export class AlQadarifEngine {
         }
       }
     }
-    // Solid dynamic Vehicle-to-Vehicle collision resolution (military vehicles, tanks, trucks, bikes)
-    const otherVehicles: Array<{ x: number; z: number; kind: GroundVehicleKind }> = [];
-    for (const ov of this.vehicles) {
+    // Solid dynamic Vehicle-to-Vehicle collision resolution (zero per-frame array allocation!)
+    this._otherVehiclesBuf.length = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const ov = this.vehicles[i];
       if (ov === v || ov.destroyed || ov.kind === 'jet') continue;
-      otherVehicles.push({ x: ov.worldX, z: ov.worldZ, kind: ov.kind });
+      this._otherVehiclesBuf.push({ x: ov.worldX, z: ov.worldZ, kind: ov.kind });
     }
-    const vehImpact = resolveVehicleToVehicleCollisions(p, v.kind, otherVehicles);
+    const vehImpact = resolveVehicleToVehicleCollisions(p, v.kind, this._otherVehiclesBuf);
     if (vehImpact > 0) {
       p.lastImpactSpeed = Math.max(p.lastImpactSpeed, vehImpact);
     }
@@ -6382,6 +6450,12 @@ export class AlQadarifEngine {
       }
       for (const w of v.rig.wheels) {
         w.rotation.x = -p.wheelSpin;
+      }
+      // Rotate the REAL original steering wheel extracted from GLB models (zero fake steering wheels!)
+      if (v.rig.steeringWheelPivot) {
+        const swRot = -p.steerAngle * (v.rig.nativeSteerMultiplier ?? 2.8);
+        if (v.rig.steeringWheelAxis === 'y') v.rig.steeringWheelPivot.rotation.y = swRot;
+        else v.rig.steeringWheelPivot.rotation.z = swRot;
       }
       // Independent counter-rotating scrolling cleat tracks on tanks!
       if (isTank && (v.rig.trackLeftTex || v.rig.trackRightTex)) {
@@ -6471,7 +6545,17 @@ export class AlQadarifEngine {
       );
     }
 
-    // RPM-linked synthesized engine, turbo, tire screech, brake hiss & off-road crunch audio
+    // RPM-linked distinct engine synthesis per vehicle (Varta heavy turbo-diesel, ZaAZ vintage Soviet, Land Cruiser V8, tank, truck, pickup, bike)
+    const fallbackProfile =
+      v.kind === 'bike'
+        ? 'bike'
+        : v.kind === 'tank'
+          ? 'tank'
+          : v.kind === 'truck'
+            ? 'truck'
+            : v.kind === 'pickup'
+              ? 'pickup'
+              : 'varta';
     this.sound.updateVehicleAudio(
       true,
       p.rpm,
@@ -6482,6 +6566,8 @@ export class AlQadarifEngine {
       v.kind === 'vehicle' || v.kind === 'truck' || v.kind === 'tank',
       brake > 0.1 || handbrake,
       v.kind === 'bike',
+      v.rig?.soundProfile ?? fallbackProfile,
+      p.gearMode === 'N',
     );
 
     this.playerX = v.worldX;
@@ -6501,12 +6587,33 @@ export class AlQadarifEngine {
     const lz = safeWorldZ - this.originZ;
     const shake = this.trauma * this.trauma;
     const absSpeedMps = Number.isFinite(p.vForward) ? Math.abs(p.vForward) : 0;
-    // Kicking tire dust plume on high-speed desert/shoulder driving!
-    if (absSpeedMps > 9.5 && Math.random() < (onAsphalt ? 0.22 : 0.65)) {
+    // Kicking tire dust plume on high-speed desert/shoulder driving OR spinning wheels while stuck in sand!
+    if ((absSpeedMps > 9.5 && Math.random() < (onAsphalt ? 0.22 : 0.65)) || (p.isStuck && throttle > 0.15 && Math.random() < 0.75)) {
+      const dustAmt = p.isStuck ? 3 : 2;
       this._tmpVec3B.set(rlWorldX - this.originX, safeWorldY + 0.25, rlWorldZ - this.originZ);
-      this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
+      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, onAsphalt ? 0xc2b29b : 0xd2b48c, p.isStuck ? 4.8 : 3.8, p.isStuck ? 0.75 : 0.55);
       this._tmpVec3B.set(rrWorldX - this.originX, safeWorldY + 0.25, rrWorldZ - this.originZ);
-      this.destruction.spawnParticles(this._tmpVec3B, 2, onAsphalt ? 0xc2b29b : 0xd2b48c, 3.8, 0.55);
+      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, onAsphalt ? 0xc2b29b : 0xd2b48c, p.isStuck ? 4.8 : 3.8, p.isStuck ? 0.75 : 0.55);
+    }
+
+    // Realistic Exhaust Smoke trailing behind tailpipe (STRICTLY DISABLED on modern GXR / Land Cruiser VXR!)
+    const prof = v.rig?.soundProfile;
+    if (prof !== 'landcruiser' && v.kind !== 'bike') {
+      const exRate = (this.quality === 'mobile' ? 4.5 : 8.5) * (0.35 + throttle * 1.45 + p.rpm * 0.65);
+      this.exhaustAccum += exRate * dt;
+      if (this.exhaustAccum >= 1) {
+        this.exhaustAccum = Math.min(2, this.exhaustAccum - 1);
+        const tailBack = v.kind === 'truck' ? 4.05 : v.kind === 'tank' ? 3.55 : prof === 'zaaz' ? 1.85 : 2.55;
+        const tailSide = v.kind === 'truck' ? -1.05 : -0.74;
+        const tailY = v.kind === 'truck' ? 0.92 : v.kind === 'tank' ? 1.08 : 0.48;
+        const cosE = Math.cos(safeYaw);
+        const sinE = Math.sin(safeYaw);
+        const exX = lx + tailSide * cosE + tailBack * sinE;
+        const exZ = lz - tailSide * sinE + tailBack * cosE;
+        this._tmpVec3B.set(exX, safeWorldY + tailY, exZ);
+        const smokeColor = p.rpm > 0.78 || prof === 'varta' || v.kind === 'truck' ? 0x525252 : 0x9ca3af;
+        this.destruction.spawnParticles(this._tmpVec3B, 1, smokeColor, 1.4 + throttle * 1.6, 0.72 + throttle * 0.35);
+      }
     }
 
     // Progressive Dynamic FOV (68° -> 90° at 130+ km/h) + subtle high-speed engine/road vibration!
@@ -6519,11 +6626,13 @@ export class AlQadarifEngine {
       this.camera.updateProjectionMatrix();
     }
 
+    this.weaponRig.visible = false;
     if (this.thirdPerson) {
       this.cockpit?.setVisible(false);
       v.mesh.visible = true;
-      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : v.kind === 'bike' ? 5.6 : 10.6;
-      const height = v.kind === 'truck' ? 5.8 : v.kind === 'bike' ? 2.4 : 4.6;
+      const isCompact = v.rig?.soundProfile === 'zaaz';
+      const dist = v.kind === 'truck' ? 14.5 : v.kind === 'tank' ? 12.8 : v.kind === 'bike' ? 5.6 : isCompact ? 7.4 : 10.6;
+      const height = v.kind === 'truck' ? 5.8 : v.kind === 'bike' ? 2.4 : isCompact ? 3.1 : 4.6;
       this._tmpVec3.set(lx + Math.sin(safeYaw) * dist + sx, safeWorldY + height + sy, lz + Math.cos(safeYaw) * dist);
       if (!Number.isFinite(this.camera.position.x) || !Number.isFinite(this.camera.position.y) || !Number.isFinite(this.camera.position.z)) {
         this.camera.position.copy(this._tmpVec3);
@@ -6531,24 +6640,51 @@ export class AlQadarifEngine {
         this.camera.position.lerp(this._tmpVec3, 1 - Math.exp(-9 * dt));
       }
       this.camera.lookAt(lx - Math.sin(safeYaw) * 4.5, safeWorldY + (v.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(safeYaw) * 4.5);
+    } else if (v.rig?.hasNativeInterior && v.rig.driverEyeLocal) {
+      // Pure ORIGINAL 3D GLB interior camera with FULL 360° head rotation (left/right/up/down/behind!)
+      this.cockpit?.setVisible(false);
+      v.mesh.visible = true;
+      const eye = v.rig.driverEyeLocal;
+      const cosY = Math.cos(safeYaw);
+      const sinY = Math.sin(safeYaw);
+      const camX = lx + eye.x * cosY + eye.z * sinY + sx * 0.14;
+      const camZ = lz - eye.x * sinY + eye.z * cosY;
+      const camY = safeWorldY + eye.y + (Number.isFinite(p.bumpOffset) ? p.bumpOffset : 0) + sy * 0.14;
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.y = safeYaw + this.interiorYawOffset;
+      this.camera.rotation.x = this.interiorPitchOffset - 0.04;
+      this.camera.rotation.z = 0;
     } else {
-      // First-Person Armored 3D Cockpit View (disabled on tank/dirt bike)
+      // First-Person Armored 3D Cockpit View with FULL 360° cabin inspection!
       const eyeForward = v.kind === 'truck' ? 1.85 : v.kind === 'bike' ? 0.15 : 0.45;
       const eyeHeight = v.kind === 'truck' ? 2.5 : v.kind === 'tank' ? 2.55 : v.kind === 'bike' ? 1.58 : 1.95;
-      this.camera.position.set(
-        lx - Math.sin(safeYaw) * eyeForward + sx * 0.25,
-        safeWorldY + eyeHeight + (Number.isFinite(p.bumpOffset) ? p.bumpOffset : 0) + sy * 0.25,
-        lz - Math.cos(safeYaw) * eyeForward,
-      );
-      this.camera.lookAt(
-        lx - Math.sin(safeYaw) * 45,
-        safeWorldY + eyeHeight - (v.kind === 'bike' ? 0.35 : 0.55),
-        lz - Math.cos(safeYaw) * 45,
-      );
+      const camX = lx - Math.sin(safeYaw) * eyeForward + sx * 0.2;
+      const camY = safeWorldY + eyeHeight + (Number.isFinite(p.bumpOffset) ? p.bumpOffset : 0) + sy * 0.2;
+      const camZ = lz - Math.cos(safeYaw) * eyeForward;
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.y = safeYaw + this.interiorYawOffset;
+      this.camera.rotation.x = this.interiorPitchOffset - (v.kind === 'bike' ? 0.06 : 0.03);
+      this.camera.rotation.z = 0;
       if (this.cockpit && v.kind !== 'tank' && v.kind !== 'bike') {
         const portrait = this.camera.aspect < 0.9;
-        this.cockpit.root.position.set(portrait ? -0.16 : -0.30, 0.04, portrait ? -0.60 : -0.34);
-        this.cockpit.root.scale.setScalar(portrait ? 0.56 : 0.86);
+        const cScale = portrait ? 0.56 : 0.86;
+        const cosC = Math.cos(safeYaw);
+        const sinC = Math.sin(safeYaw);
+        // Anchor cockpit solidly to vehicle pose so turning head inspects doors, mirrors, roof & rear cabin!
+        const offX = portrait ? -0.16 : -0.30;
+        const offZ = portrait ? -0.60 : -0.34;
+        this.cockpit.root.position.set(
+          camX + offX * cosC + offZ * sinC,
+          camY + 0.04,
+          camZ - offX * sinC + offZ * cosC,
+        );
+        this.cockpit.root.rotation.order = 'YXZ';
+        this.cockpit.root.rotation.y = safeYaw;
+        this.cockpit.root.rotation.x = 0;
+        this.cockpit.root.rotation.z = 0;
+        this.cockpit.root.scale.setScalar(cScale);
         this.cockpit.setVisible(true);
         this.cockpit.updateInstruments({
           speedKmh: absSpeedMps * 3.6,
@@ -6763,6 +6899,7 @@ export class AlQadarifEngine {
       vehicleKind:
         this.activeVehicle && this.activeVehicle.kind !== 'jet' ? this.activeVehicle.kind : 'vehicle',
       vehicleOnAsphalt: this.lastVehicleOnAsphalt,
+      vehicleStuck: Boolean(this.activeVehicle?.physics?.isStuck),
       hasMountedWeapon: Boolean(
         this.activeVehicle &&
         this.activeVehicle.kind !== 'bike' &&
@@ -6770,6 +6907,7 @@ export class AlQadarifEngine {
         this.activeVehicle.kind !== 'tank' &&
         this.activeVehicle.rig?.turretPivot,
       ),
+      hasNativeInterior: Boolean(this.activeVehicle?.rig?.hasNativeInterior),
       tankAmmo: this.tankAmmo,
       hitMarkerTimer: this.hitMarkerTimer,
       tabletOpen: this.tabletOpen,
@@ -7217,45 +7355,22 @@ export class AlQadarifEngine {
     const helmMat = new THREE.MeshStandardMaterial({ color: 0x3a4030, roughness: 0.72 });
     const gunMat = new THREE.MeshStandardMaterial({ color: 0x1e2124, roughness: 0.5, metalness: 0.55 });
 
-    // Seat anchors per vehicle class so riders sit visibly inside beds / passenger seats without floating
-    const seats: Array<[number, number, number, number]> =
-      veh.kind === 'pickup'
-        ? [
-            [-0.48, 1.38, 1.05, Math.PI],
-            [0.48, 1.38, 1.05, Math.PI],
-            [-0.48, 1.38, 1.95, Math.PI],
-            [0.48, 1.38, 1.95, Math.PI],
-            [0.0, 1.56, 0.55, 0],
-          ]
-        : veh.kind === 'truck'
-          ? [
-              [-0.85, 1.52, 0.4, Math.PI / 2],
-              [0.85, 1.52, 0.4, -Math.PI / 2],
-              [-0.85, 1.52, 1.65, Math.PI / 2],
-              [0.85, 1.52, 1.65, -Math.PI / 2],
-              [-0.85, 1.52, 2.85, Math.PI / 2],
-            ]
-          : veh.kind === 'tank'
-            ? [
-                [-0.78, 1.95, 1.5, Math.PI / 2],
-                [0.78, 1.95, 1.5, -Math.PI / 2],
-                [0.0, 2.38, -0.5, 0],
-                [-0.55, 1.95, 2.3, Math.PI],
-                [0.55, 1.95, 2.3, Math.PI],
-              ]
-            : [
-                [0.52, 1.52, -0.35, 0],
-                [-0.52, 1.52, 0.65, 0],
-                [0.52, 1.52, 0.65, 0],
-                [-0.52, 1.52, 1.45, Math.PI],
-                [0.52, 1.52, 1.45, Math.PI],
-              ];
+    // Enclosed vehicles (cars, GXR, Varta MRAP, ZaAZ, truck, tank) keep squad meshes completely hidden inside (zero roof clipping!)
+    const isOpenPickupBed = veh.kind === 'pickup';
+    const pickupSeats: Array<[number, number, number, number]> = [
+      [-0.48, 1.02, 1.15, Math.PI],
+      [0.48, 1.02, 1.15, Math.PI],
+      [-0.48, 1.02, 1.95, Math.PI],
+      [0.48, 1.02, 1.95, Math.PI],
+      [0.0, 1.06, 1.55, Math.PI],
+    ];
 
     riders.forEach((s, idx) => {
       s.inVehicle = true;
       s.assignedVehicleId = veh.id;
       s.rig.root.visible = false;
-      const seat = seats[idx % seats.length];
+      if (!isOpenPickupBed) return;
+      const seat = pickupSeats[idx % pickupSeats.length];
       const rider = new THREE.Group();
       rider.position.set(seat[0], seat[1], seat[2]);
       rider.rotation.y = seat[3];
@@ -7278,8 +7393,10 @@ export class AlQadarifEngine {
       group.add(rider);
     });
 
-    veh.seatedPassengersGroup = group;
-    veh.mesh.add(group);
+    if (isOpenPickupBed) {
+      veh.seatedPassengersGroup = group;
+      veh.mesh.add(group);
+    }
     if (riders.length > 0) {
       this.squadSubtitleAr = `ركب معك ${riders.length} من جنود الكتيبة`;
       this.squadSubtitleTimer = 3.2;

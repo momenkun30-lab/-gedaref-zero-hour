@@ -928,7 +928,7 @@ export function buildGedarefTechnicalRig(): VehicleRig {
     updateCockpit(speedKmh, rpm01, gearMode, autoGear, driveMode, steerAngleRad, elapsedSec, distanceDeltaKm) {
       cockpit.odometerTotalKm += distanceDeltaKm;
       steeringWheelPivot.rotation.z = -steerAngleRad * 3.8;
-      gearLeverPivot.rotation.x = gearMode === 'R' ? -0.35 : 0.12 + autoGear * 0.03;
+      gearLeverPivot.rotation.x = gearMode === 'R' ? -0.35 : gearMode === 'N' ? -0.04 : 0.12 + autoGear * 0.03;
       transferLeverPivot.rotation.x = driveMode === '4wd' ? -0.32 : 0.16;
       if (elapsedSec - lastDraw < 0.09) return;
       lastDraw = elapsedSec;

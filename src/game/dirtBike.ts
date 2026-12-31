@@ -565,6 +565,6 @@ export function buildDirtBikeRig(): VehicleRig {
       rr: { lx: 0.22, lz: rearZ },
     },
     isTracked: false,
-    trackWidth: 0.16,
+    trackWidth: 0.11,
   };
 }

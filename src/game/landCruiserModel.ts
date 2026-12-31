@@ -302,6 +302,7 @@ export function buildLandCruiserVxrRig(texPack: ProceduralTexturePack): VehicleR
     wheelRadius,
     wheelPositions,
     isTracked: false,
-    trackWidth: Math.abs(wheelPositions.fr.lx - wheelPositions.fl.lx),
+    trackWidth: 0.29,
+    soundProfile: 'landcruiser',
   };
 }

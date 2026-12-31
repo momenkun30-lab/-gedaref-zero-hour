@@ -8,10 +8,20 @@
  * - Continuous gusting desert wind ambient bed (muffled inside cockpit) + tactical radio squelch & Arabic voice callouts
  * - Mobile-safe unlock/resume after first user gesture
  */
+import {
+  type AudioVolumes,
+  clampAudioVolumes,
+  loadAudioVolumes,
+  saveAudioVolumes,
+} from './controlsLayout';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private masterGain: GainNode | null = null;
+  private ambientBus: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private vehicleBus: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbGain: GainNode | null = null;
@@ -63,6 +73,9 @@ export class SoundEngine {
   private sirenGain: GainNode | null = null;
 
   private muted = false;
+  private volumes: AudioVolumes = loadAudioVolumes();
+  private prevNeutralThrottle = 0;
+  private lastCrackleMs = 0;
 
   unlock(): void {
     if (this.ctx) {
@@ -90,9 +103,24 @@ export class SoundEngine {
       this.compressor = comp;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.62;
+      master.gain.value = this.muted ? 0 : this.volumes.master * 0.78;
       master.connect(comp);
       this.masterGain = master;
+
+      const ambientBus = ctx.createGain();
+      ambientBus.gain.value = this.volumes.ambient;
+      ambientBus.connect(master);
+      this.ambientBus = ambientBus;
+
+      const sfxBus = ctx.createGain();
+      sfxBus.gain.value = this.volumes.sfx;
+      sfxBus.connect(master);
+      this.sfxBus = sfxBus;
+
+      const vehicleBus = ctx.createGain();
+      vehicleBus.gain.value = this.volumes.vehicles;
+      vehicleBus.connect(master);
+      this.vehicleBus = vehicleBus;
 
       // Shared 2.5s pink-weighted white noise buffer (explosions, gunfire cracks, sand, wind, gravel, hiss)
       const sampleRate = ctx.sampleRate;
@@ -154,11 +182,36 @@ export class SoundEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.62, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volumes.master * 0.78, this.ctx.currentTime, 0.04);
     }
     if (muted) {
       this.setHorn(false);
     }
+  }
+
+  setVolumes(next: Partial<AudioVolumes>): AudioVolumes {
+    this.volumes = clampAudioVolumes({ ...this.volumes, ...next });
+    saveAudioVolumes(this.volumes);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volumes.master * 0.78, now, 0.04);
+      }
+      if (this.ambientBus) {
+        this.ambientBus.gain.setTargetAtTime(this.volumes.ambient, now, 0.05);
+      }
+      if (this.sfxBus) {
+        this.sfxBus.gain.setTargetAtTime(this.volumes.sfx, now, 0.04);
+      }
+      if (this.vehicleBus) {
+        this.vehicleBus.gain.setTargetAtTime(this.volumes.vehicles, now, 0.04);
+      }
+    }
+    return { ...this.volumes };
+  }
+
+  getVolumes(): AudioVolumes {
+    return { ...this.volumes };
   }
 
   isMuted(): boolean {
@@ -193,7 +246,7 @@ export class SoundEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(this.sfxBus ?? this.masterGain);
     if (reverbSend > 0 && this.reverbNode) {
       const send = this.ctx.createGain();
       send.gain.value = reverbSend;
@@ -224,7 +277,7 @@ export class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(this.sfxBus ?? this.masterGain);
     if (reverbSend > 0 && this.reverbNode) {
       const send = this.ctx.createGain();
       send.gain.value = reverbSend;
@@ -261,7 +314,7 @@ export class SoundEngine {
       g.gain.setValueAtTime(0.42, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
       osc.connect(g);
-      g.connect(this.masterGain);
+      g.connect(this.sfxBus ?? this.masterGain);
       osc.start(now);
       osc.stop(now + 0.15);
       this.playNoise(0.08, 'lowpass', 920, 220, 0.26, 0.14, 0.08, 0.9);
@@ -442,7 +495,7 @@ export class SoundEngine {
       this.hornOsc1.connect(bp);
       this.hornOsc2.connect(bp);
       bp.connect(this.hornGain);
-      this.hornGain.connect(this.masterGain);
+      this.hornGain.connect(this.vehicleBus ?? this.masterGain);
       if (this.reverbNode) {
         const revS = this.ctx.createGain();
         revS.gain.value = 0.2;
@@ -472,6 +525,8 @@ export class SoundEngine {
     isDiesel: boolean,
     braking = false,
     isBike = false,
+    soundProfile?: 'varta' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike',
+    isNeutral = false,
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -533,10 +588,10 @@ export class SoundEngine {
       gritGain.connect(this.vehDrive);
       this.vehDrive.connect(this.vehFilter);
       this.vehFilter.connect(this.vehEngineGain);
-      this.vehEngineGain.connect(this.masterGain);
+      this.vehEngineGain.connect(this.vehicleBus ?? this.masterGain);
 
       this.vehTurboOsc.connect(this.vehTurboGain);
-      this.vehTurboGain.connect(this.masterGain);
+      this.vehTurboGain.connect(this.vehicleBus ?? this.masterGain);
 
       this.vehOscA.start();
       this.vehOscB.start();
@@ -557,7 +612,7 @@ export class SoundEngine {
       this.tireGain.gain.value = 0;
       this.tireNoiseSrc.connect(this.tireFilter);
       this.tireFilter.connect(this.tireGain);
-      this.tireGain.connect(this.masterGain);
+      this.tireGain.connect(this.vehicleBus ?? this.masterGain);
       this.tireNoiseSrc.start();
     }
 
@@ -573,7 +628,7 @@ export class SoundEngine {
       this.gravelGain.gain.value = 0;
       this.gravelSrc.connect(this.gravelFilter);
       this.gravelFilter.connect(this.gravelGain);
-      this.gravelGain.connect(this.masterGain);
+      this.gravelGain.connect(this.vehicleBus ?? this.masterGain);
       this.gravelSrc.start();
     }
 
@@ -589,34 +644,109 @@ export class SoundEngine {
       this.brakeGain.gain.value = 0;
       this.brakeSrc.connect(this.brakeFilter);
       this.brakeFilter.connect(this.brakeGain);
-      this.brakeGain.connect(this.masterGain);
+      this.brakeGain.connect(this.vehicleBus ?? this.masterGain);
       this.brakeSrc.start();
     }
 
     const absSpd = Math.abs(speedMps);
-    const baseHz = isBike ? 78 : isDiesel ? 44 : 56;
-    const freqSpan = isBike ? 235 : isDiesel ? 108 : 162;
-    const targetHz = baseHz + rpm01 * freqSpan;
+    const prof = soundProfile ?? (isBike ? 'bike' : isDiesel ? 'varta' : 'pickup');
+    let baseHz = 56;
+    let freqSpan = 162;
+    let ratioB = 0.5;
+    let ratioC = 1.498;
+    let lfoBase = 12;
+    let lfoSpan = 24;
+    let lfoDepthBase = 65;
+    let lfoDepthThrottle = 110;
+    let filterBase = 270;
+    let filterRpm = 580;
+    let filterThrottle = 480;
+    let volBase = 0.1;
+    let hasTurbo = false;
+    let turboStartHz = 620;
+    let turboSpanHz = 1650;
+    let turboMax = 0.045;
 
-    this.vehOscA.frequency.setTargetAtTime(targetHz, now, 0.035);
-    this.vehOscB.frequency.setTargetAtTime(targetHz * (isBike ? 1.0 : 0.5), now, 0.035);
-    this.vehOscC.frequency.setTargetAtTime(targetHz * (isBike ? 2.01 : 1.498), now, 0.04);
-    this.vehLfo?.frequency.setTargetAtTime((isBike ? 18 : isDiesel ? 8.5 : 12) + rpm01 * (isBike ? 42 : 24), now, 0.04);
-    this.vehLfoGain?.gain.setTargetAtTime((isBike ? 95 : 65) + throttle01 * (isBike ? 160 : 110), now, 0.04);
+    if (prof === 'bike') {
+      baseHz = 82; freqSpan = 250; ratioB = 1.0; ratioC = 2.01;
+      lfoBase = 19; lfoSpan = 46; lfoDepthBase = 95; lfoDepthThrottle = 165;
+      filterBase = 440; filterRpm = 1200; filterThrottle = 820; volBase = 0.095;
+    } else if (prof === 'varta') {
+      // Heavy armored turbo-diesel V8 MRAP: deep rumbling chug + noticeable turbo spool whistle
+      baseHz = 36; freqSpan = 88; ratioB = 0.5; ratioC = 1.25;
+      lfoBase = 7.2; lfoSpan = 20; lfoDepthBase = 80; lfoDepthThrottle = 130;
+      filterBase = 185; filterRpm = 440; filterThrottle = 380; volBase = 0.135;
+      hasTurbo = true; turboStartHz = 780; turboSpanHz = 2100; turboMax = 0.065;
+    } else if (prof === 'zaaz') {
+      // Vintage Soviet compact air-cooled engine: higher raspy twin-beat chug, NO turbo
+      baseHz = 64; freqSpan = 185; ratioB = 0.75; ratioC = 1.88;
+      lfoBase = 15.5; lfoSpan = 34; lfoDepthBase = 88; lfoDepthThrottle = 140;
+      filterBase = 340; filterRpm = 760; filterThrottle = 590; volBase = 0.105;
+      hasTurbo = false;
+    } else if (prof === 'landcruiser') {
+      // Refined 5.7L petrol V8 SUV: smooth deep warm purr, velvety harmonics, quiet idle
+      baseHz = 48; freqSpan = 138; ratioB = 0.5; ratioC = 1.5;
+      lfoBase = 10.5; lfoSpan = 22; lfoDepthBase = 45; lfoDepthThrottle = 78;
+      filterBase = 240; filterRpm = 520; filterThrottle = 420; volBase = 0.095;
+      hasTurbo = false;
+    } else if (prof === 'tank') {
+      // Massive armored tank diesel/turbine growl
+      baseHz = 29; freqSpan = 72; ratioB = 0.5; ratioC = 1.33;
+      lfoBase = 6.0; lfoSpan = 16; lfoDepthBase = 95; lfoDepthThrottle = 150;
+      filterBase = 155; filterRpm = 360; filterThrottle = 320; volBase = 0.15;
+      hasTurbo = true; turboStartHz = 520; turboSpanHz = 1350; turboMax = 0.055;
+    } else if (prof === 'truck') {
+      baseHz = 34; freqSpan = 82; ratioB = 0.5; ratioC = 1.25;
+      lfoBase = 6.8; lfoSpan = 18; lfoDepthBase = 82; lfoDepthThrottle = 128;
+      filterBase = 175; filterRpm = 420; filterThrottle = 360; volBase = 0.13;
+      hasTurbo = true; turboStartHz = 640; turboSpanHz = 1580; turboMax = 0.05;
+    }
+
+    const revBoost = isNeutral ? 1 + throttle01 * 0.42 : 1;
+    const targetHz = (baseHz + rpm01 * freqSpan) * (isNeutral ? 1.0 + throttle01 * 0.14 : 1.0);
+    this.vehOscA.frequency.setTargetAtTime(targetHz, now, isNeutral ? 0.024 : 0.035);
+    this.vehOscB.frequency.setTargetAtTime(targetHz * ratioB, now, isNeutral ? 0.024 : 0.035);
+    this.vehOscC.frequency.setTargetAtTime(targetHz * ratioC, now, isNeutral ? 0.026 : 0.04);
+    this.vehLfo?.frequency.setTargetAtTime(lfoBase + rpm01 * lfoSpan * (isNeutral ? 1.25 : 1.0), now, 0.035);
+    this.vehLfoGain?.gain.setTargetAtTime((lfoDepthBase + throttle01 * lfoDepthThrottle) * revBoost, now, 0.035);
 
     this.vehFilter.frequency.setTargetAtTime(
-      (isBike ? 420 : isDiesel ? 220 : 270) + rpm01 * (isBike ? 1150 : 580) + throttle01 * (isBike ? 780 : 480),
+      (filterBase + rpm01 * filterRpm + throttle01 * filterThrottle) * (isNeutral ? 1.38 : 1.0),
       now,
-      0.045,
+      0.035,
     );
-    const engineVol = this.muted ? 0 : (isBike ? 0.095 : 0.1) + rpm01 * 0.095 + throttle01 * 0.1;
-    this.vehEngineGain.gain.setTargetAtTime(engineVol, now, 0.05);
+    const engineVol = this.muted ? 0 : (volBase + rpm01 * 0.105 + throttle01 * 0.125) * revBoost;
+    this.vehEngineGain.gain.setTargetAtTime(Math.min(0.42, engineVol), now, 0.04);
 
     if (this.vehTurboOsc && this.vehTurboGain) {
-      this.vehTurboOsc.frequency.setTargetAtTime(620 + rpm01 * 1650 + throttle01 * 420, now, 0.08);
-      const turboVol = !this.muted && isDiesel && !isBike ? Math.max(0, (rpm01 - 0.25) * throttle01 * 0.045) : 0;
-      this.vehTurboGain.gain.setTargetAtTime(turboVol, now, 0.08);
+      this.vehTurboOsc.frequency.setTargetAtTime(turboStartHz + rpm01 * turboSpanHz + throttle01 * 480, now, 0.07);
+      const turboVol = !this.muted && hasTurbo ? Math.max(0, (rpm01 - 0.2) * throttle01 * turboMax * revBoost) : 0;
+      this.vehTurboGain.gain.setTargetAtTime(turboVol, now, 0.07);
     }
+
+    // Realistic Neutral (N) rev limiter exhaust crackle / pops on heavy throttle & lift-off!
+    if (isNeutral && !this.muted && this.noiseBuffer && this.vehicleBus) {
+      const nowMs = performance.now();
+      const liftedOff = this.prevNeutralThrottle > 0.45 && throttle01 < 0.2 && rpm01 > 0.45;
+      const atRedline = throttle01 > 0.5 && rpm01 > 0.88 && Math.random() < 0.28;
+      if ((liftedOff || atRedline) && nowMs - this.lastCrackleMs > 95) {
+        this.lastCrackleMs = nowMs;
+        const popSrc = this.ctx.createBufferSource();
+        popSrc.buffer = this.noiseBuffer;
+        const popFilt = this.ctx.createBiquadFilter();
+        popFilt.type = 'bandpass';
+        popFilt.frequency.setValueAtTime(atRedline ? 380 + Math.random() * 260 : 280 + Math.random() * 340, now);
+        popFilt.Q.value = 1.6;
+        const popGain = this.ctx.createGain();
+        popGain.gain.setValueAtTime(liftedOff ? 0.26 : 0.18, now);
+        popGain.gain.exponentialRampToValueAtTime(0.001, now + (liftedOff ? 0.14 : 0.08));
+        popSrc.connect(popFilt);
+        popFilt.connect(popGain);
+        popGain.connect(this.vehicleBus);
+        popSrc.start(now, Math.random() * 0.8, 0.16);
+      }
+    }
+    this.prevNeutralThrottle = isNeutral ? throttle01 : 0;
 
     if (this.tireGain && this.tireFilter) {
       const screech = !offRoad ? slip01 : slip01 * 0.3;
@@ -638,7 +768,7 @@ export class SoundEngine {
     }
   }
 
-  /** Continuous organic desert wind ambient bed (muffled inside armored vehicle cabin!) */
+  /** Soft organic desert wind ambient bed (routed through ambientBus — zero harsh startup static!) */
   updateDesertWind(dt: number, speedMps: number, insideCabin: boolean): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
     if (!this.windSrc || !this.windFilter || !this.windGain) {
@@ -646,26 +776,26 @@ export class SoundEngine {
       this.windSrc.buffer = this.noiseBuffer;
       this.windSrc.loop = true;
       this.windFilter = this.ctx.createBiquadFilter();
-      this.windFilter.type = 'bandpass';
-      this.windFilter.frequency.value = 340;
-      this.windFilter.Q.value = 0.72;
+      this.windFilter.type = 'lowpass';
+      this.windFilter.frequency.value = 240;
+      this.windFilter.Q.value = 0.6;
       this.windGain = this.ctx.createGain();
       this.windGain.gain.value = 0;
       this.windSrc.connect(this.windFilter);
       this.windFilter.connect(this.windGain);
-      this.windGain.connect(this.masterGain);
+      this.windGain.connect(this.ambientBus ?? this.masterGain);
       this.windSrc.start();
     }
-    this.windPhase += dt * 0.24;
+    this.windPhase += dt * 0.2;
     const gust = 0.5 + 0.5 * Math.sin(this.windPhase) * Math.cos(this.windPhase * 0.43 + 0.8);
-    const spdFactor = Math.min(1, Math.abs(speedMps) / 36);
-    const targetFreq = (insideCabin ? 210 : 290) + gust * 220 + spdFactor * 360;
-    const targetVol = this.muted
-      ? 0
-      : (insideCabin ? 0.022 : 0.042 + gust * 0.028) + spdFactor * (insideCabin ? 0.024 : 0.052);
+    const spdFactor = Math.min(1, Math.abs(speedMps) / 38);
+    const targetFreq = (insideCabin ? 160 : 210) + gust * 110 + spdFactor * 260;
+    // Ultra-gentle at rest so launch NEVER sounds like harsh wind/static!
+    const idleBase = insideCabin ? 0.004 : 0.012 + gust * 0.01;
+    const targetVol = this.muted ? 0 : idleBase + spdFactor * (insideCabin ? 0.022 : 0.048);
     const now = this.ctx.currentTime;
-    this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.25);
-    this.windGain.gain.setTargetAtTime(targetVol, now, 0.2);
+    this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.35);
+    this.windGain.gain.setTargetAtTime(targetVol, now, 0.3);
   }
 
   playElevatorMove(): void {
@@ -719,7 +849,7 @@ export class SoundEngine {
         this.jetNoiseSrc.start();
       }
       this.jetFilter.connect(this.jetGain);
-      this.jetGain.connect(this.masterGain);
+      this.jetGain.connect(this.vehicleBus ?? this.masterGain);
       this.jetOsc.start();
     }
     const targetFreq = 68 + throttle * 195;
@@ -793,7 +923,7 @@ export class SoundEngine {
       this.droneGain.gain.value = 0;
       this.droneOsc.connect(bp);
       bp.connect(this.droneGain);
-      this.droneGain.connect(this.masterGain);
+      this.droneGain.connect(this.vehicleBus ?? this.masterGain);
       this.droneOsc.start();
     }
     this.droneOsc.frequency.setTargetAtTime(165 + throttle01 * 90, this.ctx.currentTime, 0.08);
@@ -850,7 +980,7 @@ export class SoundEngine {
       this.sirenGain.gain.value = 0;
       this.sirenOsc.connect(bp);
       bp.connect(this.sirenGain);
-      this.sirenGain.connect(this.masterGain);
+      this.sirenGain.connect(this.ambientBus ?? this.masterGain);
       this.sirenOsc.start();
     }
     const sweep = 0.5 + 0.5 * Math.sin(elapsed * 5.2);

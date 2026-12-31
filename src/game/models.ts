@@ -977,7 +977,7 @@ export interface VehicleCockpitRig {
   updateCockpit: (
     speedKmh: number,
     rpm01: number,
-    gearMode: 'D' | 'R',
+    gearMode: 'D' | 'R' | 'N',
     autoGear: number,
     driveMode: 'rwd' | '4wd',
     steerAngleRad: number,
@@ -985,6 +985,8 @@ export interface VehicleCockpitRig {
     distanceDeltaKm: number,
   ) => void;
 }
+
+export type VehicleSoundProfile = 'varta' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike';
 
 export interface VehicleRig {
   group: THREE.Group;
@@ -1012,6 +1014,16 @@ export interface VehicleRig {
   isTracked?: boolean;
   trackWidth?: number;
   cockpit?: VehicleCockpitRig;
+  /** True when the vehicle uses its own real 3D GLB interior (hides fake cockpit overlay) */
+  hasNativeInterior?: boolean;
+  /** Exact driver eye camera offset in vehicle-local space for original 1st-person interior view */
+  driverEyeLocal?: { x: number; y: number; z: number };
+  /** Real original steering wheel pivot extracted from the model GLB */
+  steeringWheelPivot?: THREE.Object3D;
+  steeringWheelAxis?: 'z' | 'y';
+  nativeSteerMultiplier?: number;
+  /** Unique synthesized engine sound profile per vehicle */
+  soundProfile?: VehicleSoundProfile;
 }
 
 function buildDetailedWheel(

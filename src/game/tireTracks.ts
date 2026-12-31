@@ -528,9 +528,14 @@ export class TireTrackSystem {
     const leftSand = p.leftSurface === 'sand' || p.leftSurface === 'gravel';
     const rightSand = p.rightSurface === 'sand' || p.rightSurface === 'gravel';
 
+    const isSingleTrack = !p.isTracked && p.trackWidth <= 0.13;
+    const cx = (p.leftWorldX + p.rightWorldX) * 0.5;
+    const cy = (p.leftWorldY + p.rightWorldY) * 0.5;
+    const cz = (p.leftWorldZ + p.rightWorldZ) * 0.5;
+
     if (leftSand) {
       pair.sandLeft.addSample(
-        p.leftWorldX, p.leftWorldY + 0.025, p.leftWorldZ,
+        isSingleTrack ? cx : p.leftWorldX, (isSingleTrack ? cy : p.leftWorldY) + 0.025, isSingleTrack ? cz : p.leftWorldZ,
         p.leftNormalX, p.leftNormalY, p.leftNormalZ,
         p.trackWidth, p.nowSec, uvScale, minStep, 5.5, hullRight, turnForceEmit,
       );
@@ -538,7 +543,7 @@ export class TireTrackSystem {
       pair.sandLeft.breakTrail();
     }
 
-    if (rightSand) {
+    if (rightSand && !isSingleTrack) {
       pair.sandRight.addSample(
         p.rightWorldX, p.rightWorldY + 0.025, p.rightWorldZ,
         p.rightNormalX, p.rightNormalY, p.rightNormalZ,
@@ -556,14 +561,14 @@ export class TireTrackSystem {
       (p.isTracked && Math.abs(p.angularVel ?? 0) > 0.25);
     if (!leftSand && isSkidding && (p.leftSurface === 'asphalt' || p.leftSurface === 'concrete')) {
       pair.skidLeft.addSample(
-        p.leftWorldX, p.leftWorldY + 0.02, p.leftWorldZ,
+        isSingleTrack ? cx : p.leftWorldX, (isSingleTrack ? cy : p.leftWorldY) + 0.02, isSingleTrack ? cz : p.leftWorldZ,
         0, 1, 0,
         p.trackWidth * (p.isTracked ? 0.94 : 0.85), p.nowSec, 0.45, p.isTracked ? 0.42 : 0.65, 5.5, hullRight, turnForceEmit,
       );
     } else {
       pair.skidLeft.breakTrail();
     }
-    if (!rightSand && isSkidding && (p.rightSurface === 'asphalt' || p.rightSurface === 'concrete')) {
+    if (!rightSand && !isSingleTrack && isSkidding && (p.rightSurface === 'asphalt' || p.rightSurface === 'concrete')) {
       pair.skidRight.addSample(
         p.rightWorldX, p.rightWorldY + 0.02, p.rightWorldZ,
         0, 1, 0,

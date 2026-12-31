@@ -22,7 +22,17 @@ import { SquadCommandMenu } from './components/SquadCommandMenu';
 import { LoadingScreen } from './components/LoadingScreen';
 import { SpeedLinesOverlay } from './components/SpeedLinesOverlay';
 import { ControlsEditor } from './components/ControlsEditor';
-import { type ControlsLayoutMap, loadControlsLayout, saveControlsLayout } from './game/controlsLayout';
+import {
+  type AudioVolumes,
+  type ControlMode,
+  type ControlsLayoutMap,
+  loadAudioVolumes,
+  loadControlMode,
+  loadControlsLayout,
+  saveAudioVolumes,
+  saveControlMode,
+  saveControlsLayout,
+} from './game/controlsLayout';
 
 const DEFAULT_SNAPSHOT: HudSnapshot = {
   gameMode: 'title',
@@ -66,7 +76,9 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   vehicleHandbrake: false,
   vehicleKind: 'vehicle',
   vehicleOnAsphalt: true,
+  vehicleStuck: false,
   hasMountedWeapon: false,
+  hasNativeInterior: false,
   tankAmmo: 24,
   hitMarkerTimer: 0,
   tabletOpen: false,
@@ -130,6 +142,8 @@ export default function App() {
   const [mapOpen, setMapOpen] = useState(false);
   const [controlsEditorOpen, setControlsEditorOpen] = useState(false);
   const [customLayout, setCustomLayout] = useState<ControlsLayoutMap>(() => loadControlsLayout());
+  const [controlMode, setControlMode] = useState<ControlMode>(() => loadControlMode());
+  const [audioVolumes, setAudioVolumes] = useState<AudioVolumes>(() => loadAudioVolumes());
   const [isTouchViewport, setIsTouchViewport] = useState<boolean>(() => detectTouchOrMobile());
   const [showLoader, setShowLoader] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -657,6 +671,8 @@ export default function App() {
               radioPlaying={snap.radioPlaying}
               vehicleKind={snap.vehicleKind}
               onAsphalt={snap.vehicleOnAsphalt}
+              vehicleStuck={snap.vehicleStuck}
+              controlMode={controlMode}
               thirdPerson={snap.thirdPerson}
               playerX={snap.x}
               playerZ={snap.z}
@@ -675,6 +691,7 @@ export default function App() {
               onPause={() => engineRef.current?.togglePause()}
               onExit={() => engineRef.current?.triggerInteract()}
               hasMountedWeapon={snap.hasMountedWeapon}
+              hideDashboard={snap.hasNativeInterior}
               onFireWeapon={(active) => engineRef.current?.setVehicleWeaponFiring(active)}
             />
           )}
@@ -785,77 +802,149 @@ export default function App() {
 
       {/* ================= PAUSE MODAL ================= */}
       {snap.gameMode === 'paused' && (
-        <div dir="rtl" className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4" role="dialog" aria-label={ARABIC_LABELS.pause}>
-          <div className="tactical-panel w-full max-w-sm space-y-5 rounded-2xl p-6 text-center">
-            <h2 className="text-2xl font-black text-[#f5d287]">{ARABIC_LABELS.pause}</h2>
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.togglePause()}
-                className="rounded-xl bg-[#22c5a6] py-3 text-base font-black text-[#081a17]"
-              >
-                {ARABIC_LABELS.resume}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.redeploy()}
-                className="tactical-button rounded-xl py-3 text-base font-bold text-[#f5efe6]"
-              >
-                {ARABIC_LABELS.redeploy}
-              </button>
-            </div>
-            <div className="space-y-3 border-t border-[#d9b272]/25 pt-4 text-right">
-              <div className="text-xs font-black text-[#d8cbb6]">{ARABIC_LABELS.settings}</div>
-              <div className="flex gap-1">
-                {(['day', 'dusk', 'night'] as TimeOfDay[]).map((tod) => (
-                  <button
-                    key={tod}
-                    type="button"
-                    onClick={() => engineRef.current?.applyTimeOfDay(tod)}
-                    className={`flex-1 rounded-md py-1.5 text-xs font-bold ${
-                      snap.timeOfDay === tod ? 'bg-[#e5b869] text-[#14100c]' : 'bg-white/10'
-                    }`}
-                  >
-                    {ARABIC_LABELS.timeOfDay[tod]}
-                  </button>
-                ))}
-              </div>
-              <div className="flex gap-1">
-                {(['ultra', 'balanced', 'mobile'] as GraphicsQuality[]).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => engineRef.current?.applyQuality(q)}
-                    className={`flex-1 rounded-md py-1.5 text-xs font-bold ${
-                      snap.quality === q ? 'bg-[#22c5a6] text-[#081a17]' : 'bg-white/10'
-                    }`}
-                  >
-                    {ARABIC_LABELS.quality[q]}
-                  </button>
-                ))}
-              </div>
+        <div dir="rtl" className="fixed inset-0 z-40 flex items-center justify-center bg-black/68 p-2.5" role="dialog" aria-label={ARABIC_LABELS.pause}>
+          <div className="tactical-panel max-h-[94vh] w-full max-w-2xl space-y-2.5 overflow-y-auto rounded-2xl p-3.5 text-center sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-black text-[#f5d287] sm:text-xl">{ARABIC_LABELS.pause}</h2>
               <div className="flex gap-2">
                 <button
                   type="button"
-                  data-testid="open-controls-editor-btn"
-                  onClick={() => setControlsEditorOpen(true)}
-                  className="flex-1 rounded-lg border border-[#f5d287]/45 bg-white/10 py-2 text-xs font-black text-[#f5d287] hover:bg-white/20"
+                  onClick={() => engineRef.current?.togglePause()}
+                  className="rounded-lg bg-[#22c5a6] px-4 py-1.5 text-xs font-black text-[#081a17]"
                 >
-                  تخصيص الأزرار
+                  {ARABIC_LABELS.resume}
                 </button>
                 <button
                   type="button"
-                  data-testid="toggle-fps-btn"
-                  onClick={toggleFpsCounter}
-                  className={`flex-1 rounded-lg border py-2 text-xs font-black transition-colors ${
-                    showFps
-                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                      : 'border-white/20 bg-white/10 text-slate-200 hover:bg-white/20'
-                  }`}
+                  onClick={() => engineRef.current?.redeploy()}
+                  className="tactical-button rounded-lg px-3.5 py-1.5 text-xs font-bold text-[#f5efe6]"
                 >
-                  {showFps ? 'إخفاء الإطارات' : 'إظهار الإطارات'}
+                  {ARABIC_LABELS.redeploy}
                 </button>
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 border-t border-[#d9b272]/25 pt-2.5 text-right sm:grid-cols-2">
+              {/* Right Column: Time, Quality & Vehicle Controls Mode */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-black text-[#d8cbb6]">{ARABIC_LABELS.settings}</div>
+                <div className="flex gap-1">
+                  {(['day', 'dusk', 'night'] as TimeOfDay[]).map((tod) => (
+                    <button
+                      key={tod}
+                      type="button"
+                      onClick={() => engineRef.current?.applyTimeOfDay(tod)}
+                      className={`flex-1 rounded-md py-1.5 text-[11px] font-bold ${
+                        snap.timeOfDay === tod ? 'bg-[#e5b869] text-[#14100c]' : 'bg-white/10'
+                      }`}
+                    >
+                      {ARABIC_LABELS.timeOfDay[tod]}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1">
+                  {(['ultra', 'balanced', 'mobile'] as GraphicsQuality[]).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => engineRef.current?.applyQuality(q)}
+                      className={`flex-1 rounded-md py-1.5 text-[11px] font-bold ${
+                        snap.quality === q ? 'bg-[#22c5a6] text-[#081a17]' : 'bg-white/10'
+                      }`}
+                    >
+                      {ARABIC_LABELS.quality[q]}
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1 pt-0.5">
+                  <div className="text-[11px] font-black text-[#d8cbb6]">إعدادات التحكم بالمركبة</div>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        ['wheel', 'دريكسون'],
+                        ['buttons', 'أزرار يمين/يسار'],
+                        ['tilt', 'إمالة الجهاز'],
+                      ] as Array<[ControlMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        data-testid={`control-mode-${mode}`}
+                        onClick={() => {
+                          setControlMode(mode);
+                          saveControlMode(mode);
+                        }}
+                        className={`flex-1 rounded-md py-1.5 text-[10px] font-bold ${
+                          controlMode === mode ? 'bg-[#38bdf8] text-[#061824]' : 'bg-white/10 text-slate-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Left Column: All 4 Audio Volume Sliders + Buttons */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-black text-[#d8cbb6]">إعدادات الصوت</div>
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      ['master', 'الصوت العام'],
+                      ['ambient', 'البيئة والرياح'],
+                      ['sfx', 'الأسلحة والمؤثرات'],
+                      ['vehicles', 'المركبات'],
+                    ] as Array<[keyof AudioVolumes, string]>
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#e7dcc9]">
+                      <span className="w-24 shrink-0">{label}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={2}
+                        data-testid={`audio-slider-${key}`}
+                        value={Math.round(audioVolumes[key] * 100)}
+                        onChange={(e) => {
+                          const val = Number(e.target.value) / 100;
+                          const next = { ...audioVolumes, [key]: val };
+                          setAudioVolumes(next);
+                          saveAudioVolumes(next);
+                          engineRef.current?.setAudioVolumes(next);
+                        }}
+                        className="h-1.5 flex-1 accent-[#22c5a6]"
+                      />
+                      <span className="w-8 text-left font-mono text-[10px] text-[#f5d287]">
+                        {Math.round(audioVolumes[key] * 100)}%
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2 border-t border-[#d9b272]/20 pt-2">
+              <button
+                type="button"
+                data-testid="open-controls-editor-btn"
+                onClick={() => setControlsEditorOpen(true)}
+                className="flex-1 rounded-lg border border-[#f5d287]/45 bg-white/10 py-1.5 text-xs font-black text-[#f5d287] hover:bg-white/20"
+              >
+                تخصيص الأزرار
+              </button>
+              <button
+                type="button"
+                data-testid="toggle-fps-btn"
+                onClick={toggleFpsCounter}
+                className={`flex-1 rounded-lg border py-1.5 text-xs font-black transition-colors ${
+                  showFps
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/20 bg-white/10 text-slate-200 hover:bg-white/20'
+                }`}
+              >
+                {showFps ? 'إخفاء الإطارات' : 'إظهار الإطارات'}
+              </button>
             </div>
           </div>
         </div>

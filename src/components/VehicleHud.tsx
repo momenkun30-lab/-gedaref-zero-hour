@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { DriveMode, GearMode, GroundVehicleKind } from '../game/vehiclePhysics';
 import { renderTacticalMapCanvas } from '../game/mapRenderer';
-import { type ControlsLayoutMap, getControlStyle } from '../game/controlsLayout';
+import { type ControlMode, type ControlsLayoutMap, getControlStyle } from '../game/controlsLayout';
 
 interface VehicleHudProps {
   speedKmh: number;
@@ -29,6 +29,8 @@ interface VehicleHudProps {
   radioPlaying?: boolean;
   vehicleKind: GroundVehicleKind;
   onAsphalt: boolean;
+  vehicleStuck?: boolean;
+  controlMode?: ControlMode;
   thirdPerson: boolean;
   playerX?: number;
   playerZ?: number;
@@ -47,6 +49,7 @@ interface VehicleHudProps {
   onPause?: () => void;
   onExit: () => void;
   hasMountedWeapon?: boolean;
+  hideDashboard?: boolean;
   onFireWeapon?: (active: boolean) => void;
 }
 
@@ -58,6 +61,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   rpm01,
   gearMode,
   autoGear,
+  driveMode,
   steerAngle01,
   gasActive,
   brakeActive,
@@ -66,6 +70,8 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   radioPlaying = false,
   vehicleKind,
   onAsphalt,
+  vehicleStuck = false,
+  controlMode = 'wheel',
   thirdPerson,
   playerX = 0,
   playerZ = 0,
@@ -77,12 +83,14 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   onHandbrake,
   onBoost,
   onSetGear,
+  onToggleDriveMode,
   onHorn,
   onToggleCamera,
   onToggleRadio,
   onPause,
   onExit,
   hasMountedWeapon = false,
+  hideDashboard = false,
   onFireWeapon,
 }) => {
   const wheelRef = useRef<HTMLDivElement | null>(null);
@@ -96,15 +104,39 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   const gasDownRef = useRef(false);
   const brakeDownRef = useRef(false);
 
-  // Keep visible shifter indicator synced when gear changes externally (keyboard R/D or physics guard)
+  // Keep visible shifter indicator synced when gear changes externally (keyboard R/N/D or physics guard)
   useEffect(() => {
-    setGearLabel((prev) => {
-      if (handbrakeActive) return 'P';
-      if (gearMode === 'R') return 'R';
-      if (prev === 'N' && gearMode === 'D') return 'N';
-      return 'D';
-    });
+    if (handbrakeActive) {
+      setGearLabel('P');
+    } else if (gearMode === 'R') {
+      setGearLabel('R');
+    } else if (gearMode === 'N') {
+      setGearLabel('N');
+    } else {
+      setGearLabel('D');
+    }
   }, [gearMode, handbrakeActive]);
+
+  // DeviceOrientation tilt/gyro steering when player selects 'tilt' control mode
+  useEffect(() => {
+    if (controlMode !== 'tilt') return;
+    const handleOrientation = (e: DeviceOrientationEvent) => {
+      // Landscape phones steer primarily via beta tilt; fallback to gamma if beta is near zero
+      const angle = window.innerWidth >= window.innerHeight ? (e.beta ?? 0) : (e.gamma ?? 0);
+      const deadzone = 4;
+      if (Math.abs(angle) < deadzone) {
+        onSteer(0);
+      } else {
+        const norm = (angle - Math.sign(angle) * deadzone) / 24;
+        onSteer(Math.max(-1, Math.min(1, norm)));
+      }
+    };
+    window.addEventListener('deviceorientation', handleOrientation);
+    return () => {
+      window.removeEventListener('deviceorientation', handleOrientation);
+      onSteer(0);
+    };
+  }, [controlMode, onSteer]);
 
   // Sync exterior 3rd-person mini dashboard GPS (in 1st-person cockpit the real 3D GPS screen is live!)
   useEffect(() => {
@@ -173,6 +205,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   const selectGearSlot = (slot: 'P' | 'R' | 'N' | 'D') => {
     setGearLabel(slot);
     if (slot === 'R') onSetGear('R');
+    else if (slot === 'N') onSetGear('N');
     else if (slot === 'D') onSetGear('D');
     onHandbrake(slot === 'P');
   };
@@ -183,43 +216,58 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
 
   return (
     <div dir="ltr" data-testid="vehicle-hud" className="pointer-events-none fixed inset-0 z-20 select-none">
-      {/* TOP-CENTER: Exact Reference Tutorial Pill ("اختر D ثم اضغط دواسة الوقود") */}
-      <div className="fixed left-1/2 top-3 -translate-x-1/2">
+      {/* TOP-CENTER: Inline Turn Signal Arrows + Stuck Alert Banner / Hint Pill — leaves center rearview mirror 100% clear! */}
+      <div className="fixed left-1/2 top-2.5 flex -translate-x-1/2 items-center gap-2">
         <div
-          dir="rtl"
-          className="max-w-[54vw] truncate whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/62 px-2.5 py-1 text-[10px] font-bold text-white/95 shadow-lg sm:max-w-none sm:px-3.5 sm:text-sm"
+          data-testid="vehicle-turn-arrows"
+          className="pointer-events-auto flex items-center gap-1.5"
+          style={getControlStyle(customLayout, 'turnArrows')}
         >
-          اختر D ثم اضغط دواسة الوقود
+          <button
+            type="button"
+            aria-label="انعطاف يسار"
+            onPointerDown={() => onSteer(-0.9)}
+            onPointerUp={() => onSteer(0)}
+            onPointerLeave={() => onSteer(0)}
+            onPointerCancel={() => onSteer(0)}
+            className={`${CIRCLE_BTN} h-8 w-8 sm:h-9 sm:w-9`}
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
         </div>
-      </div>
 
-      {/* TOP-LEFT (cleanly below circular radar minimap + health/armor bars + km/h pill — zero overlap with steering wheel!) */}
-      <div
-        className="pointer-events-auto fixed left-3 top-[218px] flex items-center gap-2 lg:left-4 lg:top-[218px]"
-        style={getControlStyle(customLayout, 'turnArrows')}
-      >
-        <button
-          type="button"
-          aria-label="انعطاف يسار"
-          onPointerDown={() => onSteer(-0.9)}
-          onPointerUp={() => onSteer(0)}
-          onPointerLeave={() => onSteer(0)}
-          onPointerCancel={() => onSteer(0)}
-          className={`${CIRCLE_BTN} h-9 w-9 sm:h-10 sm:w-10`}
-        >
-          <ArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
-        </button>
-        <button
-          type="button"
-          aria-label="انعطاف يمين"
-          onPointerDown={() => onSteer(0.9)}
-          onPointerUp={() => onSteer(0)}
-          onPointerLeave={() => onSteer(0)}
-          onPointerCancel={() => onSteer(0)}
-          className={`${CIRCLE_BTN} h-9 w-9 sm:h-10 sm:w-10`}
-        >
-          <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
-        </button>
+        {vehicleStuck ? (
+          <button
+            type="button"
+            data-testid="sand-stuck-banner"
+            dir="rtl"
+            onClick={onToggleDriveMode}
+            className="pointer-events-auto animate-pulse whitespace-nowrap rounded-lg border-2 border-amber-300 bg-rose-950/92 px-3 py-1 text-[11px] font-black text-amber-200 shadow-[0_0_20px_rgba(245,158,11,0.55)] sm:px-4 sm:text-sm"
+          >
+            السيارة غرزت! فعّل الدفع الرباعي (4x4) للخروج
+          </button>
+        ) : (
+          <div
+            dir="rtl"
+            className="max-w-[46vw] truncate whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/62 px-2.5 py-1 text-[10px] font-bold text-white/95 shadow-lg sm:max-w-none sm:px-3.5 sm:text-xs"
+          >
+            {gearMode === 'N' ? 'الغيار N — اضغط وقود للرفع' : 'اختر D ثم الوقود · اسحب 360°'}
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex items-center">
+          <button
+            type="button"
+            aria-label="انعطاف يمين"
+            onPointerDown={() => onSteer(0.9)}
+            onPointerUp={() => onSteer(0)}
+            onPointerLeave={() => onSteer(0)}
+            onPointerCancel={() => onSteer(0)}
+            className={`${CIRCLE_BTN} h-8 w-8 sm:h-9 sm:w-9`}
+          >
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* TOP-RIGHT: Compact Row of Pause (||), Camera, Radio, and Dedicated Exit ("نزول") — zero overlap on 844x390! */}
@@ -272,30 +320,66 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         <span className="hud-stroke text-[10px] font-black text-white">نزول</span>
       </div>
 
-      {/* BOTTOM-LEFT: Translucent Touch Steering Wheel Overlay + Headlights & Horn on Inner Lower Arc */}
+      {/* BOTTOM-LEFT: Selected Steering Mode (Wheel / Left-Right Buttons / Tilt-Gyro) + Headlights & Horn */}
       <div className="pointer-events-auto fixed bottom-3 left-3 flex items-end gap-2.5 sm:bottom-5 sm:left-5">
-        <div
-          ref={wheelRef}
-          onPointerDown={handleWheelDown}
-          onPointerMove={handleWheelMove}
-          onPointerUp={handleWheelUp}
-          onPointerCancel={handleWheelUp}
-          style={{ ...getControlStyle(customLayout, 'steerWheel'), touchAction: 'none' }}
-          className={`flex h-28 w-28 cursor-grab items-center justify-center rounded-full border-2 bg-slate-950/25 shadow-[0_0_16px_rgba(255,255,255,0.22)] active:cursor-grabbing lg:h-36 lg:w-36 ${
-            draggingSteer ? 'border-amber-300' : 'border-white/55'
-          }`}
-        >
-          <svg
-            viewBox="0 0 120 120"
-            className="h-[92%] w-[92%] transition-transform duration-75"
-            style={{ transform: `rotate(${wheelDeg}deg)` }}
+        {controlMode === 'wheel' ? (
+          <div
+            ref={wheelRef}
+            onPointerDown={handleWheelDown}
+            onPointerMove={handleWheelMove}
+            onPointerUp={handleWheelUp}
+            onPointerCancel={handleWheelUp}
+            style={{ ...getControlStyle(customLayout, 'steerWheel'), touchAction: 'none' }}
+            className={`flex h-28 w-28 cursor-grab items-center justify-center rounded-full border-2 bg-slate-950/25 shadow-[0_0_16px_rgba(255,255,255,0.22)] active:cursor-grabbing lg:h-36 lg:w-36 ${
+              draggingSteer ? 'border-amber-300' : 'border-white/55'
+            }`}
           >
-            <circle cx="60" cy="60" r="46" fill="none" stroke="rgba(255,255,255,0.68)" strokeWidth="9" />
-            <line x1="16" y1="56" x2="104" y2="56" stroke="rgba(255,255,255,0.52)" strokeWidth="8" strokeLinecap="round" />
-            <path d="M40 62 L60 104 L80 62 Z" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.55)" strokeWidth="2" />
-            <circle cx="60" cy="58" r="13" fill="rgba(15,23,42,0.45)" stroke="rgba(255,255,255,0.6)" strokeWidth="2" />
-          </svg>
-        </div>
+            <svg
+              viewBox="0 0 120 120"
+              className="h-[92%] w-[92%] transition-transform duration-75"
+              style={{ transform: `rotate(${wheelDeg}deg)` }}
+            >
+              <circle cx="60" cy="60" r="46" fill="none" stroke="rgba(255,255,255,0.68)" strokeWidth="9" />
+              <line x1="16" y1="56" x2="104" y2="56" stroke="rgba(255,255,255,0.52)" strokeWidth="8" strokeLinecap="round" />
+              <path d="M40 62 L60 104 L80 62 Z" fill="rgba(255,255,255,0.22)" stroke="rgba(255,255,255,0.55)" strokeWidth="2" />
+              <circle cx="60" cy="58" r="13" fill="rgba(15,23,42,0.45)" stroke="rgba(255,255,255,0.6)" strokeWidth="2" />
+            </svg>
+          </div>
+        ) : (
+          <div className="flex flex-col items-start gap-1.5" style={getControlStyle(customLayout, 'steerWheel')}>
+            {controlMode === 'tilt' && (
+              <div dir="rtl" className="rounded-md border border-sky-300/50 bg-sky-950/75 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                وضع الإمالة نشط
+              </div>
+            )}
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-label="توجيه يسار"
+                onPointerDown={() => onSteer(-1)}
+                onPointerUp={() => onSteer(0)}
+                onPointerLeave={() => onSteer(0)}
+                onPointerCancel={() => onSteer(0)}
+                style={{ touchAction: 'none' }}
+                className={`${CIRCLE_BTN} h-16 w-16 sm:h-20 sm:w-20`}
+              >
+                <ArrowLeft className="h-8 w-8" />
+              </button>
+              <button
+                type="button"
+                aria-label="توجيه يمين"
+                onPointerDown={() => onSteer(1)}
+                onPointerUp={() => onSteer(0)}
+                onPointerLeave={() => onSteer(0)}
+                onPointerCancel={() => onSteer(0)}
+                style={{ touchAction: 'none' }}
+                className={`${CIRCLE_BTN} h-16 w-16 sm:h-20 sm:w-20`}
+              >
+                <ArrowRight className="h-8 w-8" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Headlights & Horn neatly tucked on inner arc next to steering wheel */}
         <div className="mb-1 flex flex-col gap-2">
@@ -326,7 +410,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
       </div>
 
       {/* BOTTOM-CENTER 2D Dashboard Inset — Always visible for Motorcycle (1st & 3rd person, mobile & desktop), and 3rd-person chase view for armored vehicles */}
-      {(thirdPerson || vehicleKind === 'bike') && (
+      {!hideDashboard && (thirdPerson || vehicleKind === 'bike') && (
         <div
           data-testid="vehicle-gauge-cluster"
           className={`pointer-events-none fixed left-1/2 -translate-x-1/2 flex-col items-center ${
@@ -373,7 +457,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
                   {Math.round(speedKmh)}
                 </text>
                 <text x="45" y="77" textAnchor="middle" fill="#94a3b8" fontSize="6">
-                  كم/س · G{gearMode === 'R' ? 'R' : autoGear}
+                  كم/س · {gearMode === 'R' ? 'R' : gearMode === 'N' ? 'N' : `G${autoGear}`}
                 </text>
               </svg>
             </div>
@@ -388,7 +472,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
                   {Math.round(speedKmh)}
                 </span>
                 <span className="text-[9px] font-bold text-slate-400">
-                  G{gearMode === 'R' ? 'R' : autoGear} · {onAsphalt ? 'أسفلت' : 'رمال'}
+                  {gearMode === 'R' ? 'R' : gearMode === 'N' ? 'N' : `G${autoGear}`} · {onAsphalt ? 'أسفلت' : 'رمال'}
                 </span>
               </div>
             )}
@@ -396,27 +480,50 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Compact Horizontal Automatic Shifter (P - R - N - D) cleanly above Brake & Gas Pedals */}
+      {/* BOTTOM-RIGHT: Visible 4x4 Button + Horizontal Automatic Shifter (P - R - N - D) cleanly above Brake & Gas Pedals */}
       <div className="pointer-events-auto fixed bottom-3 right-3 flex flex-col items-end gap-2 sm:bottom-4 sm:right-5">
-        <div
-          style={getControlStyle(customLayout, 'gearShifter')}
-          className="flex flex-row items-center gap-1 rounded-xl border border-white/45 bg-slate-950/72 px-1.5 py-1 shadow-xl"
-        >
-          {(['P', 'R', 'N', 'D'] as const).map((slot) => (
+        <div className="flex items-center gap-2">
+          {vehicleKind !== 'bike' && (
             <button
-              key={slot}
               type="button"
-              aria-label={`ناقل الحركة ${slot}`}
-              onClick={() => selectGearSlot(slot)}
-              className={`h-7 w-8 rounded text-[11px] font-black transition ${
-                gearLabel === slot
-                  ? 'bg-amber-400 text-slate-950 shadow'
-                  : 'text-white/85 hover:bg-white/15'
+              data-testid="vehicle-4x4-btn"
+              aria-label="تبديل الدفع الرباعي 4x4"
+              aria-pressed={driveMode === '4wd'}
+              onClick={onToggleDriveMode}
+              className={`flex h-9 items-center gap-1 rounded-xl border-2 px-2.5 text-[11px] font-black shadow-xl transition active:scale-95 ${
+                vehicleStuck
+                  ? 'animate-pulse border-amber-300 bg-rose-700 text-white shadow-[0_0_18px_rgba(245,158,11,0.75)]'
+                  : driveMode === '4wd'
+                    ? 'border-emerald-300 bg-emerald-600/90 text-white'
+                    : 'border-white/45 bg-slate-950/75 text-white/85 hover:bg-white/15'
               }`}
             >
-              {slot}
+              <span>4x4</span>
+              <span dir="rtl" className="text-[9px] font-bold opacity-90">
+                {driveMode === '4wd' ? 'رباعي' : 'خلفي'}
+              </span>
             </button>
-          ))}
+          )}
+          <div
+            style={getControlStyle(customLayout, 'gearShifter')}
+            className="flex flex-row items-center gap-1 rounded-xl border border-white/45 bg-slate-950/72 px-1.5 py-1 shadow-xl"
+          >
+            {(['P', 'R', 'N', 'D'] as const).map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                aria-label={`ناقل الحركة ${slot}`}
+                onClick={() => selectGearSlot(slot)}
+                className={`h-7 w-8 rounded text-[11px] font-black transition ${
+                  gearLabel === slot
+                    ? 'bg-amber-400 text-slate-950 shadow'
+                    : 'text-white/85 hover:bg-white/15'
+                }`}
+              >
+                {slot}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Mounted Heavy Machine Gun / Turret Fire Button ("إطلاق سلاح العربة") */}

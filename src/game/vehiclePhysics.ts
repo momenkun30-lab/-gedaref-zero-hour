@@ -11,7 +11,7 @@
  * - Vehicle-to-AABB solid collision solver with bounce damping
  */
 
-export type GearMode = 'D' | 'R';
+export type GearMode = 'D' | 'R' | 'N';
 export type DriveMode = 'rwd' | '4wd';
 export type GroundVehicleKind = 'vehicle' | 'pickup' | 'truck' | 'tank' | 'bike';
 
@@ -145,6 +145,8 @@ export interface VehiclePhysicsState {
   reversing: boolean;
   slipIntensity: number; // 0..1 for tire screech audio
   offRoad: boolean;
+  isStuck: boolean;
+  stuckTimer: number;
   lastImpactSpeed: number; // m/s of collision impact this step
   angularVel: number; // rad/s (used for neutral pivot dust & track marks)
   leftTrackSpeed: number; // m/s (counter-rotates during neutral pivots)
@@ -199,6 +201,8 @@ export function createVehiclePhysicsState(
     reversing: false,
     slipIntensity: 0,
     offRoad: false,
+    isStuck: false,
+    stuckTimer: 0,
     lastImpactSpeed: 0,
     angularVel: 0,
     leftTrackSpeed: 0,
@@ -234,13 +238,20 @@ export function isSurfaceAsphalt(x: number, z: number): boolean {
 /** Safely shifts gear mode; returns true if shifted immediately */
 export function tryShiftGearMode(state: VehiclePhysicsState, target: GearMode): boolean {
   if (state.gearMode === target) return false;
+  if (target === 'N') {
+    state.gearMode = 'N';
+    state.shiftDipTimer = 0.14;
+    return true;
+  }
   const speedMps = Math.hypot(state.vx, state.vz);
-  if (speedMps * 3.6 < 5.0) {
+  if (state.gearMode === 'N' || speedMps * 3.6 < 5.0) {
     state.gearMode = target;
-    state.vForward = 0;
-    state.vx = 0;
-    state.vz = 0;
-    state.shiftDipTimer = 0.22;
+    if (speedMps * 3.6 < 5.0) {
+      state.vForward = 0;
+      state.vx = 0;
+      state.vz = 0;
+    }
+    state.shiftDipTimer = 0.2;
     return true;
   }
   return false;
@@ -298,7 +309,35 @@ export function stepVehiclePhysics(
   state.braking = brake > 0.08 || input.handbrake;
   state.reversing = state.gearMode === 'R';
 
-  if (state.gearMode === 'D') {
+  // Desert sand getting-stuck state (NEVER stuck at high speed, on asphalt, in 4WD, or on tank/bike!)
+  const canBogDown = offRoad && !is4wd && kind !== 'tank' && kind !== 'bike';
+  if (!canBogDown || input.onAsphalt) {
+    state.isStuck = false;
+    state.stuckTimer = 0;
+  } else if (state.gearMode !== 'N' && gas > 0.15 && Math.abs(vFwd) < 3.6 && brake < 0.05) {
+    state.stuckTimer += dt;
+    if (state.stuckTimer >= 1.15) {
+      state.isStuck = true;
+    }
+  } else if (Math.abs(vFwd) > 4.2) {
+    state.isStuck = false;
+    state.stuckTimer = 0;
+  } else if (!state.isStuck && gas <= 0.15) {
+    state.stuckTimer = Math.max(0, state.stuckTimer - dt * 1.4);
+  }
+
+  if (state.gearMode === 'N') {
+    // Neutral gear: zero drive thrust (free-rev engine!), only rolling resistance & brakes
+    state.autoGear = 0;
+    if (brake > 0.02) {
+      const decel = spec.brakeDecel * brake;
+      if (Math.abs(vFwd) <= decel * dt) vFwd = 0;
+      else vFwd -= Math.sign(vFwd) * decel * dt;
+    } else {
+      vFwd -= vFwd * (1 - Math.exp(-(rollingDrag * 0.85 + 0.3) * dt));
+      if (Math.abs(vFwd) < 0.12) vFwd = 0;
+    }
+  } else if (state.gearMode === 'D') {
     // Simulated 5-speed automatic transmission
     const speedRatio = Math.max(0, vFwd) / Math.max(1, maxFwdSpeed);
     const targetGear = Math.min(5, Math.max(1, 1 + Math.floor(speedRatio * 4.85)));
@@ -320,9 +359,14 @@ export function stepVehiclePhysics(
         vFwd = 0; // Hold firmly stationary in D, never auto-reverse!
       }
     } else if (gas > 0.01) {
-      const speedHeadroom = Math.max(0.08, 1 - Math.pow(Math.max(0, vFwd) / maxFwdSpeed, 1.8));
-      vFwd += (spec.engineAccel * gas * torqueMul * tractionMul * speedHeadroom - climbResist * 0.35) * dt;
-      if (vFwd > maxFwdSpeed) vFwd = maxFwdSpeed;
+      if (state.isStuck) {
+        // Wheels spin in soft sand, vehicle barely creeps until 4WD is enabled!
+        vFwd = Math.min(0.45, vFwd + spec.engineAccel * 0.04 * gas * dt);
+      } else {
+        const speedHeadroom = Math.max(0.08, 1 - Math.pow(Math.max(0, vFwd) / maxFwdSpeed, 1.8));
+        vFwd += (spec.engineAccel * gas * torqueMul * tractionMul * speedHeadroom - climbResist * 0.35) * dt;
+        if (vFwd > maxFwdSpeed) vFwd = maxFwdSpeed;
+      }
     } else {
       // Natural rolling resistance + engine braking
       vFwd -= vFwd * (1 - Math.exp(-rollingDrag * dt));
@@ -340,10 +384,14 @@ export function stepVehiclePhysics(
         vFwd = 0;
       }
     } else if (gas > 0.01) {
-      const revTarget = -spec.reverseMaxMps * (offRoad && !is4wd ? 0.78 : 1.0);
-      const revHeadroom = Math.max(0.1, 1 - Math.abs(vFwd) / Math.max(1, Math.abs(revTarget)));
-      vFwd -= spec.engineAccel * 0.68 * gas * tractionMul * revHeadroom * dt;
-      if (vFwd < revTarget) vFwd = revTarget;
+      if (state.isStuck) {
+        vFwd = Math.max(-0.35, vFwd - spec.engineAccel * 0.03 * gas * dt);
+      } else {
+        const revTarget = -spec.reverseMaxMps * (offRoad && !is4wd ? 0.78 : 1.0);
+        const revHeadroom = Math.max(0.1, 1 - Math.abs(vFwd) / Math.max(1, Math.abs(revTarget)));
+        vFwd -= spec.engineAccel * 0.68 * gas * tractionMul * revHeadroom * dt;
+        if (vFwd < revTarget) vFwd = revTarget;
+      }
     } else {
       vFwd -= vFwd * (1 - Math.exp(-(rollingDrag + 0.8) * dt));
       if (Math.abs(vFwd) < 0.15) vFwd = 0;
@@ -420,7 +468,8 @@ export function stepVehiclePhysics(
   const brakeSlip = brake > 0.65 && absSpeed > 7.5 && !offRoad ? Math.min(1, (absSpeed - 7) / 14) * 0.82 : 0;
   const hbSlip = input.handbrake && absSpeed > 3.5 ? Math.min(1, absSpeed / 12) * 0.92 : 0;
   const pivotSlip = kind === 'tank' && Math.abs(yawRateApplied) > 0.25 ? Math.min(1, Math.abs(yawRateApplied) * 0.65) : 0;
-  state.slipIntensity = Math.max(latSlip, brakeSlip, hbSlip, pivotSlip);
+  const stuckSlip = state.isStuck && gas > 0.15 ? 0.92 : 0;
+  state.slipIntensity = Math.max(latSlip, brakeSlip, hbSlip, pivotSlip, stuckSlip);
 
   // Recompute updated forward/right vectors after yaw step and reconstruct world velocity
   const nFwdX = -Math.sin(state.yaw);
@@ -538,12 +587,25 @@ export function stepVehiclePhysics(
   state.z = nextZ;
   state.lastImpactSpeed = maxImpact;
 
-  // 8. Roll wheels proportional to forward travel distance
-  state.wheelSpin += (state.vForward / Math.max(0.25, spec.wheelRadius)) * dt;
+  // 8. Roll wheels proportional to forward travel distance (plus fast spinning in place when stuck in sand!)
+  const spinVel = state.isStuck && gas > 0.1 && state.gearMode !== 'N'
+    ? (state.gearMode === 'R' ? -7.5 : 8.5) * gas
+    : state.vForward;
+  state.wheelSpin += (spinVel / Math.max(0.25, spec.wheelRadius)) * dt;
 
-  // 9. Simulated RPM (0.14 idle -> 0.96 redline across gear ratios)
+  // 9. Simulated RPM (0.14 idle -> 0.98 redline bounce in Neutral or across gear ratios)
   let targetRpm = 0.14;
-  if (state.gearMode === 'R') {
+  if (state.gearMode === 'N') {
+    if (gas > 0.05) {
+      // Aggressive free-revving RPM surge + slight redline limiter flutter at peak!
+      const bounce = state.rpm > 0.90 ? Math.sin(input.elapsedTime * 34) * 0.055 : 0;
+      targetRpm = 0.2 + gas * 0.80 + bounce;
+    } else {
+      targetRpm = 0.14;
+    }
+  } else if (state.isStuck && gas > 0.1) {
+    targetRpm = 0.55 + gas * 0.34;
+  } else if (state.gearMode === 'R') {
     targetRpm = 0.16 + Math.min(0.75, Math.abs(state.vForward) / spec.reverseMaxMps * 0.65 + gas * 0.18);
   } else {
     const gearSpan = maxFwdSpeed / 5;
@@ -552,7 +614,8 @@ export function stepVehiclePhysics(
     targetRpm = 0.15 + inGear * 0.68 + gas * 0.16;
     if (state.shiftDipTimer > 0) targetRpm *= 0.62;
   }
-  state.rpm += (Math.min(1, targetRpm) - state.rpm) * (1 - Math.exp(-10 * dt));
+  const rpmRate = state.gearMode === 'N' ? (gas > 0.05 ? 11.5 : 5.2) : 10.0;
+  state.rpm += (Math.min(1, Math.max(0.12, targetRpm)) - state.rpm) * (1 - Math.exp(-rpmRate * dt));
 
   // 10. Suspension spring-damper chassis pitch & roll
   const longAccel = (vFwd - prevSpeed) / dt;

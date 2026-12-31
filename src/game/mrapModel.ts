@@ -1099,8 +1099,8 @@ export function buildTacticalMrapVehicle(
       // Steering wheel spins smoothly in exact sync (-180°..+180°)
       steeringWheelPivot.rotation.z = Math.max(-Math.PI, Math.min(Math.PI, (steerAngleRad / 0.56) * Math.PI));
 
-      // Physical D/R gear lever & 4WD transfer case lever positions
-      gearLeverPivot.rotation.x = gearMode === 'R' ? -0.34 : 0.24;
+      // Physical D/N/R gear lever & 4WD transfer case lever positions
+      gearLeverPivot.rotation.x = gearMode === 'R' ? -0.34 : gearMode === 'N' ? -0.05 : 0.24;
       transferLeverPivot.rotation.x = driveMode === '4wd' ? -0.28 : 0.26;
 
       // Subtle slow parked/active wiper sweep when speed > 0 or occasional wipe? Keep crisp static-angled at rest
@@ -1109,7 +1109,7 @@ export function buildTacticalMrapVehicle(
         w.rotation.z = -0.58 + (speedKmh > 120 ? wipe * 0.45 : 0);
       }
 
-      const gearLabel = gearMode === 'R' ? 'R' : `D${Math.max(1, autoGear)}`;
+      const gearLabel = gearMode === 'R' ? 'R' : gearMode === 'N' ? 'N' : `D${Math.max(1, autoGear)}`;
       bundle.updateOdometer(speedKmh, cockpit.odometerTotalKm, gearLabel, driveMode === '4wd');
     },
   };
