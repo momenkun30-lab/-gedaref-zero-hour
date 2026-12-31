@@ -525,7 +525,7 @@ export class SoundEngine {
     isDiesel: boolean,
     braking = false,
     isBike = false,
-    soundProfile?: 'varta' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike',
+    soundProfile?: 'varta' | 'mrap' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike',
     isNeutral = false,
   ): void {
     if (!this.ctx || !this.masterGain) return;
@@ -695,6 +695,12 @@ export class SoundEngine {
       lfoBase = 6.0; lfoSpan = 16; lfoDepthBase = 95; lfoDepthThrottle = 150;
       filterBase = 155; filterRpm = 360; filterThrottle = 320; volBase = 0.15;
       hasTurbo = true; turboStartHz = 520; turboSpanHz = 1350; turboMax = 0.055;
+    } else if (prof === 'mrap') {
+      // Distinct heavier MRAP tactical diesel: deeper bass thump, crisp mechanical clatter & subtle turbo spool
+      baseHz = 32; freqSpan = 78; ratioB = 0.5; ratioC = 1.333;
+      lfoBase = 6.2; lfoSpan = 17.5; lfoDepthBase = 96; lfoDepthThrottle = 148;
+      filterBase = 162; filterRpm = 395; filterThrottle = 350; volBase = 0.145;
+      hasTurbo = true; turboStartHz = 590; turboSpanHz = 1680; turboMax = 0.058;
     } else if (prof === 'truck') {
       baseHz = 34; freqSpan = 82; ratioB = 0.5; ratioC = 1.25;
       lfoBase = 6.8; lfoSpan = 18; lfoDepthBase = 82; lfoDepthThrottle = 128;
@@ -765,6 +771,105 @@ export class SoundEngine {
       const brakeActive = braking && absSpd > 1.8 && !this.muted;
       this.brakeFilter.frequency.setTargetAtTime(isDiesel ? 1950 : 2450, now, 0.04);
       this.brakeGain.gain.setTargetAtTime(brakeActive ? Math.min(0.14, absSpd * 0.008) : 0, now, 0.045);
+    }
+  }
+
+  /**
+   * Realistic vehicle ignition sequence:
+   * - Starter solenoid click
+   * - Rhythmic starter motor cranking pulses (whir-chug-chug-chug)
+   * - Compression catch / exhaust flare roar
+   * - Smooth settle into idle RPM
+   */
+  playEngineStart(
+    soundProfile?: 'varta' | 'mrap' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike',
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    const now = this.ctx.currentTime;
+    const out = this.vehicleBus ?? this.masterGain;
+    const prof = soundProfile ?? 'varta';
+    const isHeavy = prof === 'tank' || prof === 'mrap' || prof === 'varta' || prof === 'truck';
+    const isBike = prof === 'bike';
+
+    // 1. Key / relay ignition click
+    this.playTone(1350, 420, 0.035, 'square', 0.14);
+
+    // 2. Starter crank pulses (3-5 rhythmic compression strokes)
+    const crankCount = prof === 'tank' ? 5 : isHeavy ? 4 : isBike ? 2 : 3;
+    const crankGap = prof === 'tank' ? 0.165 : isHeavy ? 0.145 : isBike ? 0.095 : 0.115;
+    const crankBase = prof === 'tank' ? 74 : isHeavy ? 92 : prof === 'zaaz' ? 148 : isBike ? 210 : 122;
+
+    for (let i = 0; i < crankCount; i++) {
+      const t = now + 0.05 + i * crankGap;
+      const osc = this.ctx.createOscillator();
+      const filt = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = isHeavy ? 'sawtooth' : 'triangle';
+      const f = crankBase + i * 10;
+      osc.frequency.setValueAtTime(f * 0.85, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.42, t + crankGap * 0.45);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.78, t + crankGap * 0.92);
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(isHeavy ? 480 : 760, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(isHeavy ? 0.24 : 0.19, t + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.015, t + crankGap * 0.94);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + crankGap);
+    }
+
+    // 3. Engine catch / ignition flare roar + exhaust puff
+    const catchT = now + 0.05 + crankCount * crankGap;
+    const roarOsc = this.ctx.createOscillator();
+    const roarSub = this.ctx.createOscillator();
+    const roarFilt = this.ctx.createBiquadFilter();
+    const roarGain = this.ctx.createGain();
+    roarOsc.type = 'sawtooth';
+    roarSub.type = 'triangle';
+    const flarePeak = prof === 'tank' ? 88 : prof === 'mrap' ? 98 : prof === 'varta' ? 105 : prof === 'landcruiser' ? 132 : prof === 'zaaz' ? 170 : isBike ? 260 : 124;
+    const idleEnd = prof === 'tank' ? 32 : prof === 'mrap' ? 36 : prof === 'varta' ? 40 : prof === 'landcruiser' ? 52 : prof === 'zaaz' ? 68 : isBike ? 92 : 56;
+    roarOsc.frequency.setValueAtTime(flarePeak * 0.55, catchT);
+    roarOsc.frequency.exponentialRampToValueAtTime(flarePeak, catchT + 0.16);
+    roarOsc.frequency.exponentialRampToValueAtTime(idleEnd, catchT + 0.72);
+    roarSub.frequency.setValueAtTime(flarePeak * 0.28, catchT);
+    roarSub.frequency.exponentialRampToValueAtTime(flarePeak * 0.5, catchT + 0.16);
+    roarSub.frequency.exponentialRampToValueAtTime(idleEnd * 0.5, catchT + 0.72);
+    roarFilt.type = 'lowpass';
+    roarFilt.frequency.setValueAtTime(isHeavy ? 620 : 940, catchT);
+    roarFilt.frequency.exponentialRampToValueAtTime(isHeavy ? 220 : 320, catchT + 0.72);
+    roarGain.gain.setValueAtTime(0.001, catchT);
+    roarGain.gain.linearRampToValueAtTime(isHeavy ? 0.34 : 0.26, catchT + 0.08);
+    roarGain.gain.exponentialRampToValueAtTime(0.001, catchT + 0.76);
+    roarOsc.connect(roarFilt);
+    roarSub.connect(roarFilt);
+    roarFilt.connect(roarGain);
+    roarGain.connect(out);
+    roarOsc.start(catchT);
+    roarSub.start(catchT);
+    roarOsc.stop(catchT + 0.78);
+    roarSub.stop(catchT + 0.78);
+
+    // Exhaust ignition bark noise puff
+    if (this.noiseBuffer) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.noiseBuffer;
+      const nFilt = this.ctx.createBiquadFilter();
+      nFilt.type = 'bandpass';
+      nFilt.frequency.setValueAtTime(isHeavy ? 240 : 420, catchT);
+      nFilt.Q.value = 1.2;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(isHeavy ? 0.32 : 0.22, catchT);
+      nGain.gain.exponentialRampToValueAtTime(0.001, catchT + 0.34);
+      nSrc.connect(nFilt);
+      nFilt.connect(nGain);
+      nGain.connect(out);
+      nSrc.start(catchT, Math.random() * 0.5, 0.36);
     }
   }
 

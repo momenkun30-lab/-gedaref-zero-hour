@@ -12,7 +12,8 @@ import * as THREE from 'three';
 import { getGroundHeight, sampleDriveSurfaceHeight } from './worldLayout';
 import type { VehicleColliderBox } from './vehiclePhysics';
 import type { ProceduralTexturePack } from './textures';
-import { buildTacticalSoldierRig, animateSoldierRig, type SoldierRig } from './soldierModel';
+import { animateSoldierRig, type SoldierRig } from './soldierModel';
+import { buildSandSoldierRig } from './sandSoldierModel';
 
 export const WORLD_LIFE_LANDMARKS = {
   checkpointWest: { x: -2950, z: 0, labelAr: 'ارتكاز الجيش' },
@@ -2109,7 +2110,7 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
       [2.6, 13.5, Math.PI],
     ];
     guardOffsets.forEach(([ox, oz, gyaw]) => {
-      const sRig = buildTacticalSoldierRig(texPack);
+      const sRig = buildSandSoldierRig(texPack);
       sRig.root.position.set(cp.x + ox, 0.08, cp.z + oz);
       sRig.root.rotation.y = gyaw;
       group.add(sRig.root);

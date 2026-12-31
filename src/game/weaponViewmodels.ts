@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { WeaponId } from './worldLayout';
 import { ProceduralTexturePack } from './textures';
+import { getKskFirstPersonMaterials, onKskMaterialsReady, type KskFirstPersonMaterials } from './kskOperatorModel';
 
 /**
- * High-Detail First-Person Firearm Viewmodels & Multi-Stage Reload Rigs (Reference Sheet 8):
- * - "مسدس" (9mm Tactical Pistol): serrated matte black slide, rail, trigger guard, removable box mag w/ brass rounds.
- * - "رشاش" (5.56mm Tactical Assault Rifle): desert-tan/black receiver, Picatinny handguard, foregrip, holographic red-dot sight, curved mag, charging handle.
- * - "بازوكا" (RPG-7): weathered steel tube, ribbed wood/bakelite heat guard, flared rear venturi, dual grips, optic rail, separate finned olive PG-7 warhead.
+ * High-Detail First-Person Firearm Viewmodels, Multi-Stage Reload Rigs & KSK-Matched Tactical Hands:
+ * - Every viewmodel (`fists`, `pistol`, `rifle`, `rpg`) wears sculpted sleeves, wrist cuffs, and gloved hands
+ *   whose PBR textures and colors synchronize LIVE with `german_ksk_operator_-_rigged.glb`.
  */
 
 export interface DetailedWeaponViewModel {
@@ -21,10 +21,128 @@ export interface DetailedWeaponViewModel {
   baseWarheadPos?: THREE.Vector3;
 }
 
+// Shared sleeve/glove refs updated in place the instant german_ksk_operator_-_rigged.glb finishes decoding
+const fpSleeveRefs = new Set<THREE.Mesh>();
+const fpGloveRefs = new Set<THREE.Mesh>();
+let fpUnsubSubscribed = false;
+
+// Fallback tactical charcoal/olive matching KSK Operator tone (replaced immediately by real GLB textures!)
+const defaultSleeveMat = new THREE.MeshStandardMaterial({
+  color: 0x474e3c,
+  roughness: 0.78,
+  metalness: 0.06,
+  side: THREE.DoubleSide,
+});
+const defaultGloveMat = new THREE.MeshStandardMaterial({
+  color: 0x262823,
+  roughness: 0.72,
+  metalness: 0.14,
+  side: THREE.DoubleSide,
+});
+const knucklePlateMat = new THREE.MeshStandardMaterial({
+  color: 0x1a1c19,
+  roughness: 0.48,
+  metalness: 0.35,
+});
+
+function applyKskMatsToAllHands(mats: KskFirstPersonMaterials): void {
+  for (const m of fpSleeveRefs) {
+    m.material = mats.sleeve;
+  }
+  for (const m of fpGloveRefs) {
+    m.material = mats.glove;
+  }
+}
+
+function registerFpSleeve(mesh: THREE.Mesh): THREE.Mesh {
+  const ready = getKskFirstPersonMaterials();
+  mesh.material = ready ? ready.sleeve : defaultSleeveMat;
+  fpSleeveRefs.add(mesh);
+  return mesh;
+}
+
+function registerFpGlove(mesh: THREE.Mesh): THREE.Mesh {
+  const ready = getKskFirstPersonMaterials();
+  mesh.material = ready ? ready.glove : defaultGloveMat;
+  fpGloveRefs.add(mesh);
+  return mesh;
+}
+
+function ensureKskListener(): void {
+  if (fpUnsubSubscribed || typeof window === 'undefined') return;
+  fpUnsubSubscribed = true;
+  onKskMaterialsReady(applyKskMatsToAllHands);
+}
+
+/**
+ * Builds a contoured tactical operator forearm + wrist cuff + gloved palm + curled fingers/thumb
+ * (NOT boxy beige cubes!) synchronized with the uploaded KSK Operator soldier GLB textures.
+ */
+function buildTacticalArm(side: 'left' | 'right', gripClosed: boolean): THREE.Group {
+  ensureKskListener();
+  const sign = side === 'right' ? 1 : -1;
+  const arm = new THREE.Group();
+  arm.name = side === 'right' ? 'KSK_FP_RightArm' : 'KSK_FP_LeftArm';
+
+  // Tapered combat jacket sleeve forearm (smooth cylinder)
+  const forearmGeo = new THREE.CylinderGeometry(0.036, 0.048, 0.34, 12);
+  forearmGeo.rotateX(Math.PI / 2);
+  const forearm = registerFpSleeve(new THREE.Mesh(forearmGeo, defaultSleeveMat));
+  forearm.position.set(0, 0, 0.19);
+  arm.add(forearm);
+
+  // Dark tactical wrist cuff collar
+  const cuffGeo = new THREE.CylinderGeometry(0.039, 0.039, 0.042, 12);
+  cuffGeo.rotateX(Math.PI / 2);
+  const cuff = registerFpGlove(new THREE.Mesh(cuffGeo, defaultGloveMat));
+  cuff.position.set(0, 0, 0.032);
+  arm.add(cuff);
+
+  // Rounded gloved palm / metacarpal shell
+  const palmGeo = new THREE.CapsuleGeometry(0.032, 0.038, 4, 10);
+  palmGeo.rotateZ(Math.PI / 2);
+  palmGeo.scale(1.0, 0.72, 1.15);
+  const palm = registerFpGlove(new THREE.Mesh(palmGeo, defaultGloveMat));
+  palm.position.set(0, 0.002, -0.025);
+  arm.add(palm);
+
+  // Carbon-shell tactical knuckle guard
+  const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.018, 0.022), knucklePlateMat);
+  knuckle.position.set(0, 0.022, -0.056);
+  arm.add(knuckle);
+
+  // 4 articulated curled fingers
+  const fingerCount = 4;
+  for (let i = 0; i < fingerCount; i++) {
+    const fx = (i - 1.5) * 0.0175;
+    const fLen = i === 1 || i === 2 ? 0.044 : 0.038;
+    const fGeo = new THREE.CapsuleGeometry(0.0085, fLen, 3, 6);
+    const fMesh = registerFpGlove(new THREE.Mesh(fGeo, defaultGloveMat));
+    if (gripClosed) {
+      fMesh.rotation.x = Math.PI * 0.56;
+      fMesh.position.set(fx, -0.012, -0.068);
+    } else {
+      fMesh.rotation.x = Math.PI * 0.28;
+      fMesh.position.set(fx, 0.002, -0.075);
+    }
+    arm.add(fMesh);
+  }
+
+  // Opposable thumb wrapping across palm/grip
+  const thumbGeo = new THREE.CapsuleGeometry(0.01, 0.042, 3, 6);
+  const thumb = registerFpGlove(new THREE.Mesh(thumbGeo, defaultGloveMat));
+  thumb.position.set(-sign * 0.038, 0.012, -0.036);
+  thumb.rotation.set(0.45, 0, sign * 0.82);
+  arm.add(thumb);
+
+  return arm;
+}
+
 export function buildDetailedWeaponViewModel(
   id: WeaponId,
   texPack?: ProceduralTexturePack,
 ): DetailedWeaponViewModel {
+  ensureKskListener();
   const group = new THREE.Group();
 
   const matteBlack = new THREE.MeshStandardMaterial({ color: 0x202327, roughness: 0.42, metalness: 0.78 });
@@ -64,35 +182,14 @@ export function buildDetailedWeaponViewModel(
   let muzzleLocalPos = new THREE.Vector3(0, 0.04, -0.55);
 
   if (id === 'fists') {
-    // First-person unarmed tactical gloved hands ("قبضة")
-    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x3b3328, roughness: 0.85, metalness: 0.08 });
-    const knuckleMat = new THREE.MeshStandardMaterial({ color: 0x24201a, roughness: 0.65, metalness: 0.25 });
-    const forearmMat = new THREE.MeshStandardMaterial({ color: 0xa48c68, roughness: 0.9, metalness: 0.02 });
-    const rightHand = new THREE.Group();
-    rightHand.position.set(0.03, -0.03, -0.06);
-    const rFist = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.09, 0.11), gloveMat);
-    rFist.rotation.set(0.15, -0.1, 0.08);
-    rightHand.add(rFist);
-    const rKnuckle = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.026, 0.03), knuckleMat);
-    rKnuckle.position.set(0, 0.022, -0.052);
-    rightHand.add(rKnuckle);
-    const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.075, 0.26), forearmMat);
-    rArm.position.set(0.025, -0.045, 0.14);
-    rArm.rotation.set(0.18, -0.12, 0);
-    rightHand.add(rArm);
+    // Contoured KSK Operator gloved tactical fists ("قبضة")
+    const rightHand = buildTacticalArm('right', true);
+    rightHand.position.set(0.05, -0.02, -0.05);
+    rightHand.rotation.set(0.16, -0.22, -0.18);
 
-    const leftHand = new THREE.Group();
-    leftHand.position.set(-0.34, -0.06, -0.12);
-    const lFist = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.088, 0.105), gloveMat);
-    lFist.rotation.set(0.18, 0.16, -0.12);
-    leftHand.add(lFist);
-    const lKnuckle = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.025, 0.03), knuckleMat);
-    lKnuckle.position.set(0, 0.022, -0.05);
-    leftHand.add(lKnuckle);
-    const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.072, 0.26), forearmMat);
-    lArm.position.set(-0.028, -0.045, 0.14);
-    lArm.rotation.set(0.2, 0.16, 0);
-    leftHand.add(lArm);
+    const leftHand = buildTacticalArm('left', true);
+    leftHand.position.set(-0.36, -0.05, -0.1);
+    leftHand.rotation.set(0.2, 0.24, 0.2);
 
     group.add(rightHand, leftHand);
     slideOrBolt = rightHand;
@@ -100,7 +197,7 @@ export function buildDetailedWeaponViewModel(
     muzzleLocalPos = new THREE.Vector3(0, 0, -0.35);
     muzzleFlash.visible = false;
   } else if (id === 'pistol') {
-    // 9mm Tactical Pistol (Image 8 top row!)
+    // 9mm Tactical Pistol + KSK-matched two-hand combat grip!
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.048, 0.28), polymerMat);
     frame.position.set(0, -0.015, -0.06);
     group.add(frame);
@@ -154,11 +251,22 @@ export function buildDetailedWeaponViewModel(
     barrel.position.set(0, 0.02, -0.19);
     group.add(barrel);
 
+    // KSK-matched firing hand & support hand wrapped cleanly on pistol grip
+    const rArm = buildTacticalArm('right', true);
+    rArm.position.set(0.012, -0.12, 0.065);
+    rArm.rotation.set(0.24, -0.18, 0.05);
+    group.add(rArm);
+
+    const lArm = buildTacticalArm('left', true);
+    lArm.position.set(-0.075, -0.135, 0.03);
+    lArm.rotation.set(0.26, 0.48, -0.15);
+    group.add(lArm);
+
     muzzleLocalPos = new THREE.Vector3(0, 0.02, -0.29);
     muzzleFlash.position.copy(muzzleLocalPos);
     muzzleFlash.scale.setScalar(0.65);
   } else if (id === 'rifle') {
-    // 5.56mm Tactical Assault Rifle (Image 8 middle row!)
+    // 5.56mm Tactical Assault Rifle + KSK-matched trigger & foregrip arms!
     const upper = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.075, 0.34), desertTanMat);
     upper.position.set(0, 0.02, -0.02);
     group.add(upper);
@@ -167,7 +275,6 @@ export function buildDetailedWeaponViewModel(
     lower.position.set(0, -0.032, 0.01);
     group.add(lower);
 
-    // Picatinny quad-rail handguard + angled foregrip
     const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.072, 0.32), desertTanMat);
     handguard.position.set(0, 0.018, -0.34);
     group.add(handguard);
@@ -179,7 +286,6 @@ export function buildDetailedWeaponViewModel(
     foregrip.rotation.x = 0.25;
     group.add(foregrip);
 
-    // Illuminated Holographic Red-Dot Sight (Image 8!)
     const holoHousing = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.068, 0.115), matteBlack);
     holoHousing.position.set(0, 0.1, -0.02);
     group.add(holoHousing);
@@ -196,7 +302,6 @@ export function buildDetailedWeaponViewModel(
     redDot.position.set(0, 0.104, 0.041);
     group.add(redDot);
 
-    // Free-float barrel + front sight post + flash hider
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.36, 10), matteBlack);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.set(0, 0.018, -0.58);
@@ -209,7 +314,6 @@ export function buildDetailedWeaponViewModel(
     fsPost.position.set(0, 0.056, -0.52);
     group.add(fsPost);
 
-    // Collapsible desert-tan buttstock + pistol grip
     const bufferTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.24, 8), matteBlack);
     bufferTube.rotation.x = Math.PI / 2;
     bufferTube.position.set(0, 0.018, 0.26);
@@ -222,7 +326,6 @@ export function buildDetailedWeaponViewModel(
     grip.rotation.x = -0.26;
     group.add(grip);
 
-    // Removable curved 5.56mm magazine
     magPart = new THREE.Group();
     magPart.position.set(0, -0.13, -0.11);
     const magBody = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.195, 0.072), gunmetal);
@@ -234,23 +337,32 @@ export function buildDetailedWeaponViewModel(
     magPart.add(topRound);
     group.add(magPart);
 
-    // Reciprocating bolt / charging handle
     const bolt = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.026, 0.09), gunmetal);
     bolt.position.set(0.032, 0.025, 0.03);
     group.add(bolt);
     slideOrBolt = bolt;
 
+    // KSK-matched right hand on pistol grip & left support hand holding angled foregrip
+    const rArm = buildTacticalArm('right', true);
+    rArm.position.set(0.035, -0.12, 0.14);
+    rArm.rotation.set(0.22, -0.26, 0.08);
+    group.add(rArm);
+
+    const lArm = buildTacticalArm('left', true);
+    lArm.position.set(-0.085, -0.09, -0.26);
+    lArm.rotation.set(0.24, 0.62, -0.22);
+    group.add(lArm);
+
     muzzleLocalPos = new THREE.Vector3(0, 0.018, -0.82);
     muzzleFlash.position.copy(muzzleLocalPos);
     muzzleFlash.scale.setScalar(1.15);
   } else {
-    // RPG-7 Rocket Launcher + separate finned olive PG-7 Warhead (Image 8 bottom row!)
+    // RPG-7 Rocket Launcher + KSK-matched dual grip arms!
     const steelTube = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.96, 14), gunmetal);
     steelTube.rotation.x = Math.PI / 2;
     steelTube.position.set(0, 0, -0.05);
     group.add(steelTube);
 
-    // Ribbed dark wood/bakelite heat shield guard
     const heatGuard = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.42, 14), woodMat);
     heatGuard.rotation.x = Math.PI / 2;
     heatGuard.position.set(0, 0, 0.08);
@@ -262,13 +374,11 @@ export function buildDetailedWeaponViewModel(
       group.add(collar);
     }
 
-    // Flared rear venturi exhaust cone (rear backblast originates here!)
     const venturi = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.092, 0.28, 16), gunmetal);
     venturi.rotation.x = Math.PI / 2;
     venturi.position.set(0, 0, 0.54);
     group.add(venturi);
 
-    // Dual pistol grips + PGO-7 optical sight rail
     for (const gz of [-0.14, -0.34]) {
       const g = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.055), woodMat);
       g.position.set(0, -0.1, gz);
@@ -283,7 +393,6 @@ export function buildDetailedWeaponViewModel(
     fs.position.set(0, 0.078, -0.49);
     group.add(fs);
 
-    // Separate protruding olive finned PG-7 warhead (animates sliding down muzzle on reload!)
     warheadPart = new THREE.Group();
     warheadPart.position.set(0, 0, -0.62);
     const booster = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.22, 10), oliveMat);
@@ -304,6 +413,17 @@ export function buildDetailedWeaponViewModel(
     warheadPart.add(fuse);
     group.add(warheadPart);
     slideOrBolt = warheadPart;
+
+    // KSK-matched dual hands holding RPG-7 trigger & front handle
+    const rArm = buildTacticalArm('right', true);
+    rArm.position.set(0.025, -0.115, -0.1);
+    rArm.rotation.set(0.24, -0.22, 0.08);
+    group.add(rArm);
+
+    const lArm = buildTacticalArm('left', true);
+    lArm.position.set(-0.075, -0.12, -0.32);
+    lArm.rotation.set(0.26, 0.56, -0.18);
+    group.add(lArm);
 
     muzzleLocalPos = new THREE.Vector3(0, 0, -0.92);
     muzzleFlash.position.copy(muzzleLocalPos);
@@ -337,7 +457,6 @@ export function animateDetailedWeaponReload(
 ): void {
   const p = Math.max(0, Math.min(1, progress01));
   if (id === 'fists') {
-    // Punch swing animation: drive right fist briskly forward & pull left guard back
     const rPunch = Math.max(0, recoil01);
     vm.slideOrBolt.position.set(
       vm.baseBoltPos.x - rPunch * 0.16,
@@ -354,7 +473,6 @@ export function animateDetailedWeaponReload(
     return;
   }
   if (p <= 0) {
-    // Normal firing recoil cycle
     vm.magPart.position.copy(vm.baseMagPos);
     vm.magPart.rotation.set(0, 0, 0);
     vm.group.rotation.set(recoil01 * 0.14, 0, 0);
@@ -372,7 +490,6 @@ export function animateDetailedWeaponReload(
   }
 
   if (id === 'pistol') {
-    // 0..0.28 slide back & drop mag | 0.28..0.68 fresh mag inserts | 0.68..1.0 slap slide closed
     vm.group.rotation.set(Math.sin(p * Math.PI) * 0.25, -Math.sin(p * Math.PI) * 0.18, Math.sin(p * Math.PI) * 0.35);
     if (p < 0.32) {
       const t = p / 0.32;
@@ -388,7 +505,6 @@ export function animateDetailedWeaponReload(
       vm.slideOrBolt.position.set(vm.baseBoltPos.x, vm.baseBoltPos.y, vm.baseBoltPos.z + (1 - t) * 0.065);
     }
   } else if (id === 'rifle') {
-    // 0..0.28 tilt & drop curved mag | 0.28..0.62 seat fresh mag | 0.62..1.0 rack charging handle
     vm.group.rotation.set(Math.sin(p * Math.PI) * 0.16, 0.22 * Math.sin(p * Math.PI), 0.38 * Math.sin(p * Math.PI));
     if (p < 0.3) {
       const t = p / 0.3;
@@ -405,7 +521,6 @@ export function animateDetailedWeaponReload(
       vm.slideOrBolt.position.set(vm.baseBoltPos.x, vm.baseBoltPos.y, vm.baseBoltPos.z + rack * 0.11);
     }
   } else {
-    // RPG-7: lower off shoulder -> slide fresh PG-7 warhead down muzzle -> detent lock
     const dip = Math.sin(p * Math.PI);
     vm.group.rotation.set(-dip * 0.42, dip * 0.15, -dip * 0.16);
     if (vm.warheadPart && vm.baseWarheadPos) {

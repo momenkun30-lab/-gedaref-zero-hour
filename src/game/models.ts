@@ -986,7 +986,7 @@ export interface VehicleCockpitRig {
   ) => void;
 }
 
-export type VehicleSoundProfile = 'varta' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike';
+export type VehicleSoundProfile = 'varta' | 'mrap' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike';
 
 export interface VehicleRig {
   group: THREE.Group;

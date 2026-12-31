@@ -77,6 +77,7 @@ const DEFAULT_SNAPSHOT: HudSnapshot = {
   vehicleKind: 'vehicle',
   vehicleOnAsphalt: true,
   vehicleStuck: false,
+  vehicleEngineRunning: false,
   hasMountedWeapon: false,
   hasNativeInterior: false,
   tankAmmo: 24,
@@ -649,6 +650,8 @@ export default function App() {
               ammo={snap.tankAmmo}
               onAsphalt={snap.vehicleOnAsphalt}
               thirdPerson={snap.thirdPerson}
+              engineRunning={snap.vehicleEngineRunning}
+              onToggleEngine={() => engineRef.current?.toggleVehicleEngine()}
               onMoveInput={(fwd, turn, strafe) => engineRef.current?.setTankInput(fwd, turn, strafe)}
               onTurretLook={(dx, dy) => engineRef.current?.applyTankTurretLook(dx, dy)}
               onFireCannon={() => engineRef.current?.fireTankCannon()}
@@ -672,6 +675,8 @@ export default function App() {
               vehicleKind={snap.vehicleKind}
               onAsphalt={snap.vehicleOnAsphalt}
               vehicleStuck={snap.vehicleStuck}
+              engineRunning={snap.vehicleEngineRunning}
+              onToggleEngine={() => engineRef.current?.toggleVehicleEngine()}
               controlMode={controlMode}
               thirdPerson={snap.thirdPerson}
               playerX={snap.x}

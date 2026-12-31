@@ -134,6 +134,7 @@ export interface VehiclePhysicsState {
   gearMode: GearMode;
   autoGear: number; // 1..5 in D, 0 in R
   rpm: number; // normalized 0..1
+  engineRunning: boolean; // must be started via ignition button before driving
   shiftDipTimer: number;
   driveMode: DriveMode;
   pitch: number; // chassis suspension pitch (rad)
@@ -176,6 +177,7 @@ export function createVehiclePhysicsState(
   z: number,
   yaw: number,
   defaultDrive: DriveMode = '4wd',
+  engineRunning = true,
 ): VehiclePhysicsState {
   return {
     x,
@@ -189,7 +191,8 @@ export function createVehiclePhysicsState(
     wheelSpin: 0,
     gearMode: 'D',
     autoGear: 1,
-    rpm: 0.14,
+    rpm: engineRunning ? 0.14 : 0,
+    engineRunning,
     shiftDipTimer: 0,
     driveMode: defaultDrive,
     pitch: 0,
@@ -299,7 +302,8 @@ export function stepVehiclePhysics(
   const tractionMul = (offRoad ? (is4wd ? 1.45 : 0.86) : is4wd ? 1.02 : 1.08) * (input.boost ? 1.42 : 1.0);
   const rollingDrag = offRoad ? (is4wd ? 1.35 : 1.85) : is4wd ? 0.52 : 0.42;
 
-  const gas = input.boost ? 1.0 : Math.max(0, Math.min(1, input.gas));
+  const engineOn = state.engineRunning !== false;
+  const gas = engineOn ? (input.boost ? 1.0 : Math.max(0, Math.min(1, input.gas))) : 0;
   const brake = Math.max(0, Math.min(1, input.brake));
   const prevSpeed = vFwd;
 
@@ -412,25 +416,28 @@ export function stepVehiclePhysics(
   const strafe = Math.max(-1, Math.min(1, input.strafeInput ?? 0));
 
   if (kind === 'tank') {
-    // Neutral pivot steering in place + responsive curve turning at speed
-    if (Math.abs(input.steerInput) > 0.05) {
-      const pivotSpeed = absSpeed < 1.8 ? 1.18 : 0.92 + Math.min(0.45, absSpeed * 0.03);
-      yawRateApplied = input.steerInput * pivotSpeed * (vFwd < -0.5 ? -1 : 1);
-      state.yaw += yawRateApplied * dt;
-    }
-    // Tactical lateral crab/side-shift ("طرف بالجنب") with heavy damped inertia
-    if (Math.abs(strafe) > 0.05) {
-      const targetCrabSpeed = 7.8;
-      // Right vector is (cos(yaw), -sin(yaw)), so positive left strafe subtracts along right vector
-      vLat += (-strafe * targetCrabSpeed - vLat) * (1 - Math.exp(-5.5 * dt));
+    if (engineOn) {
+      // Neutral pivot steering in place + responsive curve turning at speed
+      if (Math.abs(input.steerInput) > 0.05) {
+        const pivotSpeed = absSpeed < 1.8 ? 1.18 : 0.92 + Math.min(0.45, absSpeed * 0.03);
+        yawRateApplied = input.steerInput * pivotSpeed * (vFwd < -0.5 ? -1 : 1);
+        state.yaw += yawRateApplied * dt;
+      }
+      // Tactical lateral crab/side-shift ("طرف بالجنب") with heavy damped inertia
+      if (Math.abs(strafe) > 0.05) {
+        const targetCrabSpeed = 7.8;
+        // Right vector is (cos(yaw), -sin(yaw)), so positive left strafe subtracts along right vector
+        vLat += (-strafe * targetCrabSpeed - vLat) * (1 - Math.exp(-5.5 * dt));
+      }
     }
   } else if (absSpeed > 0.14) {
     const dirSign = vFwd >= 0 ? 1 : -1;
-    // Slight sharper turn-in for RWD and nimble dual-sport dirt bike
+    // Slight sharper turn-in for RWD, nimble dirt bike, and low-speed parking maneuvers
     const bikeAgility = kind === 'bike' ? 1.24 : 1.0;
-    const rwdAgility = (!is4wd && offRoad ? 1.14 : 1.0) * bikeAgility;
-    const yawRate = (Math.tan(state.steerAngle) / spec.wheelbase) * absSpeed * rwdAgility * 1.12;
-    const maxYawRate = kind === 'bike' ? 2.65 : 2.1;
+    const lowSpeedBoost = absSpeed < 6 ? 1 + (1 - absSpeed / 6) * 0.24 : 1.0;
+    const rwdAgility = (!is4wd && offRoad ? 1.14 : 1.0) * bikeAgility * lowSpeedBoost;
+    const yawRate = (Math.tan(state.steerAngle) / spec.wheelbase) * absSpeed * rwdAgility * 1.14;
+    const maxYawRate = kind === 'bike' ? 2.65 : 2.15;
     const clampedYawRate = Math.max(-maxYawRate, Math.min(maxYawRate, yawRate));
     yawRateApplied = clampedYawRate * dirSign;
     state.yaw += yawRateApplied * dt;
@@ -593,29 +600,34 @@ export function stepVehiclePhysics(
     : state.vForward;
   state.wheelSpin += (spinVel / Math.max(0.25, spec.wheelRadius)) * dt;
 
-  // 9. Simulated RPM (0.14 idle -> 0.98 redline bounce in Neutral or across gear ratios)
-  let targetRpm = 0.14;
-  if (state.gearMode === 'N') {
-    if (gas > 0.05) {
-      // Aggressive free-revving RPM surge + slight redline limiter flutter at peak!
-      const bounce = state.rpm > 0.90 ? Math.sin(input.elapsedTime * 34) * 0.055 : 0;
-      targetRpm = 0.2 + gas * 0.80 + bounce;
-    } else {
-      targetRpm = 0.14;
-    }
-  } else if (state.isStuck && gas > 0.1) {
-    targetRpm = 0.55 + gas * 0.34;
-  } else if (state.gearMode === 'R') {
-    targetRpm = 0.16 + Math.min(0.75, Math.abs(state.vForward) / spec.reverseMaxMps * 0.65 + gas * 0.18);
+  // 9. Simulated RPM (0 when engine off; 0.14 idle -> 0.98 redline bounce in Neutral or across gear ratios)
+  if (!engineOn) {
+    state.rpm += (0 - state.rpm) * (1 - Math.exp(-8.5 * dt));
+    if (state.rpm < 0.005) state.rpm = 0;
   } else {
-    const gearSpan = maxFwdSpeed / 5;
-    const gearStart = (state.autoGear - 1) * gearSpan * 0.85;
-    const inGear = Math.max(0, Math.min(1, (Math.abs(state.vForward) - gearStart) / Math.max(2, gearSpan)));
-    targetRpm = 0.15 + inGear * 0.68 + gas * 0.16;
-    if (state.shiftDipTimer > 0) targetRpm *= 0.62;
+    let targetRpm = 0.14;
+    if (state.gearMode === 'N') {
+      if (gas > 0.05) {
+        // Aggressive free-revving RPM surge + slight redline limiter flutter at peak!
+        const bounce = state.rpm > 0.90 ? Math.sin(input.elapsedTime * 34) * 0.055 : 0;
+        targetRpm = 0.2 + gas * 0.80 + bounce;
+      } else {
+        targetRpm = 0.14;
+      }
+    } else if (state.isStuck && gas > 0.1) {
+      targetRpm = 0.55 + gas * 0.34;
+    } else if (state.gearMode === 'R') {
+      targetRpm = 0.16 + Math.min(0.75, Math.abs(state.vForward) / spec.reverseMaxMps * 0.65 + gas * 0.18);
+    } else {
+      const gearSpan = maxFwdSpeed / 5;
+      const gearStart = (state.autoGear - 1) * gearSpan * 0.85;
+      const inGear = Math.max(0, Math.min(1, (Math.abs(state.vForward) - gearStart) / Math.max(2, gearSpan)));
+      targetRpm = 0.15 + inGear * 0.68 + gas * 0.16;
+      if (state.shiftDipTimer > 0) targetRpm *= 0.62;
+    }
+    const rpmRate = state.gearMode === 'N' ? (gas > 0.05 ? 11.5 : 5.2) : 10.0;
+    state.rpm += (Math.min(1, Math.max(0.12, targetRpm)) - state.rpm) * (1 - Math.exp(-rpmRate * dt));
   }
-  const rpmRate = state.gearMode === 'N' ? (gas > 0.05 ? 11.5 : 5.2) : 10.0;
-  state.rpm += (Math.min(1, Math.max(0.12, targetRpm)) - state.rpm) * (1 - Math.exp(-rpmRate * dt));
 
   // 10. Suspension spring-damper chassis pitch & roll
   const longAccel = (vFwd - prevSpeed) / dt;
@@ -752,3 +764,68 @@ export function resolveVehicleToVehicleCollisions(
   return maxImpact;
 }
 
+export interface FootVehicleObstacle {
+  x: number;
+  z: number;
+  yaw: number;
+  kind: GroundVehicleKind;
+}
+
+/**
+ * Pure oriented-bounding-box (OBB) push-out collision solver preventing BOTH the on-foot player
+ * AND AI soldiers from walking inside or passing through any parked/stationary vehicle.
+ */
+export function resolveFootVehicleCollisions(
+  x: number,
+  z: number,
+  footRadius: number,
+  vehicles: ReadonlyArray<FootVehicleObstacle>,
+  out?: { x: number; z: number; hit: boolean },
+): { x: number; z: number; hit: boolean } {
+  let outX = x;
+  let outZ = z;
+  let hit = false;
+
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    const spec = VEHICLE_SPECS[v.kind];
+    const maxR = spec.halfLength + spec.halfWidth + footRadius + 0.35;
+    const dx = outX - v.x;
+    const dz = outZ - v.z;
+    if (dx * dx + dz * dz > maxR * maxR) continue;
+
+    // Transform point into vehicle-local space (yaw=0 faces -Z)
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+    const lx = dx * cosY - dz * sinY;
+    const lz = dx * sinY + dz * cosY;
+
+    const hw = spec.halfWidth + footRadius;
+    const hl = spec.halfLength + footRadius;
+    if (Math.abs(lx) >= hw || Math.abs(lz) >= hl) continue;
+
+    hit = true;
+    // Push out along the shallowest penetration axis (stand cleanly beside the vehicle!)
+    const penX = hw - Math.abs(lx);
+    const penZ = hl - Math.abs(lz);
+    let nlx = lx;
+    let nlz = lz;
+    if (penX < penZ) {
+      nlx = (lx >= 0 ? 1 : -1) * (hw + 0.02);
+    } else {
+      nlz = (lz >= 0 ? 1 : -1) * (hl + 0.02);
+    }
+
+    // Rotate pushed local point back into world space
+    outX = v.x + nlx * cosY + nlz * sinY;
+    outZ = v.z - nlx * sinY + nlz * cosY;
+  }
+
+  if (out) {
+    out.x = outX;
+    out.z = outZ;
+    out.hit = hit;
+    return out;
+  }
+  return { x: outX, z: outZ, hit };
+}

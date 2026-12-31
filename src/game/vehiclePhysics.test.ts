@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createVehiclePhysicsState,
   getMaxSteerAngleRad,
+  resolveFootVehicleCollisions,
   resolvePlayerAabbCollisions,
   resolveVehicleToVehicleCollisions,
   stepVehiclePhysics,
@@ -294,4 +295,77 @@ test('desert sand stuck triggers only at low speed in RWD and clears immediately
   }
   assert.equal(slow.isStuck, false, 'enabling 4WD must immediately unstick vehicle');
   assert.ok(slow.vForward > 3.0, `vehicle must accelerate out of sand in 4WD, got ${slow.vForward}`);
+});
+
+test('engineRunning=false prevents acceleration, tank pivot, and holds RPM at 0 until started', () => {
+  const car = createVehiclePhysicsState(0, 0, 0, '4wd', false);
+  for (let i = 0; i < 20; i++) {
+    stepVehiclePhysics(car, 'vehicle', { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: i * 0.04 }, 0.04, []);
+  }
+  assert.equal(car.vForward, 0, 'car must not move while engine is off');
+  assert.equal(car.rpm, 0, 'car RPM must stay 0 while engine is off');
+
+  const tank = createVehiclePhysicsState(0, 0, 0, '4wd', false);
+  for (let i = 0; i < 20; i++) {
+    stepVehiclePhysics(tank, 'tank', { gas: 1, brake: 0, steerInput: 1, strafeInput: 1, handbrake: false, onAsphalt: false, elapsedTime: i * 0.04 }, 0.04, []);
+  }
+  assert.equal(tank.yaw, 0, 'tank must not pivot while engine is off');
+  assert.equal(tank.vForward, 0, 'tank must not drive while engine is off');
+
+  car.engineRunning = true;
+  for (let i = 0; i < 25; i++) {
+    stepVehiclePhysics(car, 'vehicle', { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: 1 + i * 0.04 }, 0.04, []);
+  }
+  assert.ok(car.vForward > 4, `car must drive cleanly once engine is started, got ${car.vForward}`);
+  assert.ok(car.rpm > 0.2, `car RPM must rise once engine is started, got ${car.rpm}`);
+});
+
+test('resolveFootVehicleCollisions ejects on-foot player and AI soldiers out of parked vehicles', () => {
+  const vehicles = [
+    { x: 10, z: 20, yaw: 0, kind: 'vehicle' as const },
+    { x: -15, z: 5, yaw: Math.PI / 2, kind: 'tank' as const },
+  ];
+  // Inside parked car side -> pushed cleanly outside side wall
+  const resCar = resolveFootVehicleCollisions(10.2, 20.0, 0.45, vehicles);
+  assert.equal(resCar.hit, true);
+  assert.ok(Math.abs(resCar.x - 10) >= VEHICLE_SPECS.vehicle.halfWidth + 0.45, `player stayed inside car: x=${resCar.x}`);
+
+  // Inside rotated tank -> pushed cleanly outside hull
+  const resTank = resolveFootVehicleCollisions(-15.0, 5.2, 0.45, vehicles);
+  assert.equal(resTank.hit, true);
+  assert.ok(
+    Math.abs(resTank.z - 5) >= VEHICLE_SPECS.tank.halfWidth + 0.45 ||
+    Math.abs(resTank.x - -15) >= VEHICLE_SPECS.tank.halfLength + 0.45,
+    `entity stayed inside tank: (${resTank.x}, ${resTank.z})`,
+  );
+
+  // Far away -> untouched
+  const resFar = resolveFootVehicleCollisions(50, 50, 0.45, vehicles);
+  assert.equal(resFar.hit, false);
+  assert.equal(resFar.x, 50);
+  assert.equal(resFar.z, 50);
+});
+
+test('default vehicle state starts ready to drive with responsive left/right/reverse steering', () => {
+  const left = createVehiclePhysicsState(0, 0, 0);
+  assert.equal(left.engineRunning, true, 'boarding default must unlock driving immediately');
+  for (let i = 0; i < 30; i++) {
+    stepVehiclePhysics(left, 'vehicle', { gas: 0.7, brake: 0, steerInput: 1, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03 }, 0.03, []);
+  }
+  assert.ok(left.yaw > 0.15, `left steer must increase yaw, got ${left.yaw}`);
+  assert.ok(left.x < -0.2, `turning left facing -Z must move toward -X, got ${left.x}`);
+
+  const right = createVehiclePhysicsState(0, 0, 0);
+  for (let i = 0; i < 30; i++) {
+    stepVehiclePhysics(right, 'vehicle', { gas: 0.7, brake: 0, steerInput: -1, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03 }, 0.03, []);
+  }
+  assert.ok(right.yaw < -0.15, `right steer must decrease yaw, got ${right.yaw}`);
+  assert.ok(right.x > 0.2, `turning right facing -Z must move toward +X, got ${right.x}`);
+
+  const rev = createVehiclePhysicsState(0, 0, 0);
+  assert.equal(tryShiftGearMode(rev, 'R'), true);
+  for (let i = 0; i < 30; i++) {
+    stepVehiclePhysics(rev, 'vehicle', { gas: 0.7, brake: 0, steerInput: 1, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03 }, 0.03, []);
+  }
+  assert.ok(rev.vForward < 0 && rev.yaw < -0.1, `reversing with left wheel lock must invert yaw negative, got yaw=${rev.yaw}`);
 });

@@ -28,27 +28,27 @@ export function LoadingScreen({ visible, progress, onComplete }: LoadingScreenPr
 
   useEffect(() => {
     if (!visible) return;
-    let doneScheduled = false;
-    const timer = window.setInterval(() => {
-      setDisplayPct((prev) => {
-        if (prev >= 100) {
-          if (!doneScheduled) {
-            doneScheduled = true;
+    if (progress >= 100) {
+      setDisplayPct(100);
+      const t = window.setTimeout(onComplete, 16);
+      return () => window.clearTimeout(t);
+    }
+    const target = Math.max(12, Math.min(99, Math.round(progress)));
+    setDisplayPct((prev) => (target > prev ? target : prev));
+    // Smooth fallback nudge while core async slice finishes (never hangs at 50%+)
+    if (progress >= 50) {
+      const timer = window.setInterval(() => {
+        setDisplayPct((prev) => {
+          if (prev >= 100) {
             window.clearInterval(timer);
-            window.setTimeout(onComplete, 180);
+            window.setTimeout(onComplete, 16);
+            return 100;
           }
-          return 100;
-        }
-        // As soon as core essentials hit 50%, accelerate smoothly 60% -> 100% and open the game!
-        const target = progress >= 50 ? 100 : Math.max(12, Math.min(50, progress));
-        if (prev < target) {
-          const step = progress >= 50 ? (prev < 60 ? Math.max(4, 60 - prev) : 7) : 2;
-          return Math.min(target, prev + step);
-        }
-        return prev;
-      });
-    }, 38);
-    return () => window.clearInterval(timer);
+          return Math.min(100, prev + 16);
+        });
+      }, 28);
+      return () => window.clearInterval(timer);
+    }
   }, [visible, progress, onComplete]);
 
   if (!visible) return null;

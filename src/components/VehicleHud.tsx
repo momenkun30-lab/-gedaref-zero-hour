@@ -7,6 +7,7 @@ import {
   DoorOpen,
   Lightbulb,
   Pause,
+  Power,
   Radio,
   Volume2,
   Zap,
@@ -43,6 +44,8 @@ interface VehicleHudProps {
   onBoost?: (active: boolean) => void;
   onSetGear: (gear: GearMode) => void;
   onToggleDriveMode: () => void;
+  engineRunning?: boolean;
+  onToggleEngine?: () => void;
   onHorn: (active: boolean) => void;
   onToggleCamera: () => void;
   onToggleRadio?: () => void;
@@ -84,6 +87,8 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   onBoost,
   onSetGear,
   onToggleDriveMode,
+  engineRunning = true,
+  onToggleEngine,
   onHorn,
   onToggleCamera,
   onToggleRadio,
@@ -236,7 +241,18 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           </button>
         </div>
 
-        {vehicleStuck ? (
+        {!engineRunning ? (
+          <button
+            type="button"
+            data-testid="start-engine-btn"
+            dir="rtl"
+            onClick={onToggleEngine}
+            className="pointer-events-auto flex animate-pulse items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-emerald-300 bg-emerald-700/95 px-3.5 py-1.5 text-xs font-black text-white shadow-[0_0_24px_rgba(16,185,129,0.7)] active:scale-95 sm:px-5 sm:py-2 sm:text-sm"
+          >
+            <Power className="h-4 w-4 text-emerald-100" />
+            <span>تشغيل المحرك</span>
+          </button>
+        ) : vehicleStuck ? (
           <button
             type="button"
             data-testid="sand-stuck-banner"
@@ -249,9 +265,20 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         ) : (
           <div
             dir="rtl"
-            className="max-w-[46vw] truncate whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/62 px-2.5 py-1 text-[10px] font-bold text-white/95 shadow-lg sm:max-w-none sm:px-3.5 sm:text-xs"
+            className="flex max-w-[46vw] items-center gap-1.5 truncate whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/62 px-2.5 py-1 text-[10px] font-bold text-white/95 shadow-lg sm:max-w-none sm:px-3.5 sm:text-xs"
           >
-            {gearMode === 'N' ? 'الغيار N — اضغط وقود للرفع' : 'اختر D ثم الوقود · اسحب 360°'}
+            <button
+              type="button"
+              onClick={onToggleEngine}
+              aria-label="إطفاء المحرك"
+              title="إطفاء المحرك"
+              className="pointer-events-auto flex items-center justify-center rounded-md border border-emerald-400/50 bg-emerald-600/35 p-0.5 text-emerald-200 active:scale-95"
+            >
+              <Power className="h-3.5 w-3.5" />
+            </button>
+            <span className="truncate">
+              {gearMode === 'N' ? 'الغيار N — اضغط وقود للرفع' : 'اختر D ثم الوقود · اسحب 360°'}
+            </span>
           </div>
         )}
 

@@ -24,6 +24,7 @@ export interface SoldierRig {
   rightShin: THREE.Group;
   rightBoot: THREE.Group;
   heldWeapons: Record<WeaponId, THREE.Group>;
+  animateCustom?: (state: SoldierAnimState) => void;
   dispose: () => void;
 }
 
@@ -729,6 +730,10 @@ export function buildTacticalSoldierRig(texPack: ProceduralTexturePack): Soldier
 
 /** Smooth state-driven procedural animation synced cleanly to actual velocity, crouch, jump, ADS & recoil */
 export function animateSoldierRig(rig: SoldierRig, a: SoldierAnimState): void {
+  if (rig.animateCustom) {
+    rig.animateCustom(a);
+    return;
+  }
   const move01 = Math.min(1, a.speedMps / Math.max(1, a.maxRunSpeed));
   const phaseRate = a.crouching ? 7.2 : 9.5 + move01 * 4.5;
   const phase = a.elapsedSec * phaseRate;

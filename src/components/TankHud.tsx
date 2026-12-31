@@ -1,11 +1,13 @@
 import React, { useRef } from 'react';
-import { Crosshair, Eye, LogOut } from 'lucide-react';
+import { Crosshair, Eye, LogOut, Power } from 'lucide-react';
 
 interface TankHudProps {
   speedKmh: number;
   ammo: number;
   onAsphalt: boolean;
   thirdPerson: boolean;
+  engineRunning?: boolean;
+  onToggleEngine?: () => void;
   onMoveInput: (fwd: number, turn: number, strafe: number) => void;
   onTurretLook: (dx: number, dy: number) => void;
   onFireCannon: () => void;
@@ -18,6 +20,8 @@ export const TankHud: React.FC<TankHudProps> = ({
   ammo,
   onAsphalt,
   thirdPerson,
+  engineRunning = true,
+  onToggleEngine,
   onMoveInput,
   onTurretLook,
   onFireCannon,
@@ -81,6 +85,19 @@ export const TankHud: React.FC<TankHudProps> = ({
         <span className="font-mono text-sky-300">الذخيرة: {ammo}</span>
         <button
           type="button"
+          data-testid="tank-engine-btn"
+          onClick={onToggleEngine}
+          className={`flex items-center gap-1 rounded-lg border px-2 py-1 font-black active:scale-95 ${
+            engineRunning
+              ? 'border-emerald-400/50 bg-emerald-600/35 text-emerald-100'
+              : 'animate-pulse border-emerald-300 bg-emerald-700/95 text-white shadow-[0_0_16px_rgba(16,185,129,0.7)]'
+          }`}
+        >
+          <Power className="h-3.5 w-3.5" />
+          <span>{engineRunning ? 'المحرك يعمل' : 'تشغيل المحرك'}</span>
+        </button>
+        <button
+          type="button"
           onClick={onToggleCamera}
           className="flex items-center gap-1 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2 py-1 text-sky-200 active:scale-95"
         >
@@ -96,6 +113,19 @@ export const TankHud: React.FC<TankHudProps> = ({
           <span>خروج</span>
         </button>
       </div>
+
+      {/* Prominent Start Engine prompt when tank engine is off */}
+      {!engineRunning && (
+        <button
+          type="button"
+          data-testid="tank-start-engine-overlay"
+          onClick={onToggleEngine}
+          className="pointer-events-auto fixed top-16 left-1/2 flex -translate-x-1/2 animate-pulse items-center gap-2 rounded-2xl border-2 border-emerald-300 bg-emerald-700/95 px-5 py-2.5 text-sm font-black text-white shadow-[0_0_28px_rgba(16,185,129,0.75)] active:scale-95"
+        >
+          <Power className="h-5 w-5" />
+          <span>تشغيل محرك الدبابة</span>
+        </button>
+      )}
 
       {/* Bottom-left: Directional Drive Pad + Sideways Crab Maneuver ("طرف يمين / طرف شمال") */}
       <div className="pointer-events-auto absolute bottom-3 left-3 flex flex-col gap-1.5 sm:bottom-5 sm:left-6" style={{ touchAction: 'none' }}>

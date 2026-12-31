@@ -44,7 +44,6 @@ import {
   buildPickupTechnical,
   buildQuonsetHangar,
   buildTacticalVehicle,
-  buildTankRig,
   buildTroopTruck,
   buildWatchtower,
   createArabicSignboard,
@@ -56,8 +55,6 @@ import {
 import {
   buildEnemy6x6Rig,
   buildEnemyFighterJet,
-  buildEnemySoldierRig,
-  buildEnemyTankRig,
 } from './enemyModels';
 import {
   buildDestructibleSchool,
@@ -79,6 +76,10 @@ import { buildDirtBikeRig } from './dirtBike';
 import { buildLandCruiserVxrRig } from './landCruiserModel';
 import { buildVartaImvRig } from './vartaImvModel';
 import { buildZaazRig } from './zaazModel';
+import { buildChieftainTankRig } from './chieftainTankModel';
+import { buildGlbMrapRig } from './mrapGlbModel';
+import { buildKskOperatorRig } from './kskOperatorModel';
+import { buildSandSoldierRig } from './sandSoldierModel';
 import {
   buildGedarefTechnicalRig,
   buildWarehouseMrapRig,
@@ -87,12 +88,14 @@ import {
 } from './warehouseVehicles';
 import type { SquadMemberRosterItem, SquadOrderId } from '../components/SquadCommandMenu';
 import type { TabletSystemKind, TabletUnitMarker } from '../components/StrikeTabletOverlay';
-import { animateSoldierRig, buildTacticalSoldierRig, type SoldierRig } from './soldierModel';
+import { animateSoldierRig, type SoldierRig } from './soldierModel';
 import {
   createVehiclePhysicsState,
   DriveMode,
+  type FootVehicleObstacle,
   GearMode,
   GroundVehicleKind,
+  resolveFootVehicleCollisions,
   resolvePlayerAabbCollisions,
   resolveVehicleToVehicleCollisions,
   stepVehiclePhysics,
@@ -160,6 +163,7 @@ export interface HudSnapshot {
   vehicleKind: GroundVehicleKind;
   vehicleOnAsphalt: boolean;
   vehicleStuck: boolean;
+  vehicleEngineRunning: boolean;
   hasMountedWeapon: boolean;
   hasNativeInterior: boolean;
   tankAmmo: number;
@@ -556,6 +560,8 @@ export class AlQadarifEngine {
   private interiorPitchOffset = 0;
   private exhaustAccum = 0;
   private _otherVehiclesBuf: Array<{ x: number; z: number; kind: GroundVehicleKind }> = [];
+  private _footVehiclesBuf: FootVehicleObstacle[] = [];
+  private _footVehicleOut = { x: 0, z: 0, hit: false };
   private tankAmmo = 24;
   private tankCooldown = 0;
   private tankRecoil = 0;
@@ -639,6 +645,7 @@ export class AlQadarifEngine {
   private _tmpVec3C = new THREE.Vector3();
   private _tmpVec3D = new THREE.Vector3();
   private _tmpVec3E = new THREE.Vector3();
+  private _tmpUp = new THREE.Vector3(0, 1, 0);
   private _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private fpsFrames = 0;
   private fpsAccum = 0;
@@ -1163,7 +1170,7 @@ export class AlQadarifEngine {
     this.renderer.setPixelRatio(this.getTargetDpr());
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.quality !== 'mobile';
-    this.renderer.shadowMap.type = this.quality === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.canUseHalfFloatRT = canRenderHalfFloat(this.renderer);
     this.container.appendChild(this.renderer.domElement);
   }
@@ -1553,19 +1560,26 @@ export class AlQadarifEngine {
     terrain.receiveShadow = true;
     this.worldGroup.add(terrain);
 
-    // 2. Road & Highway Network across all 120 km²
-    const roadMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.texPack.asphaltMap,
-      bumpMap: this.texPack.asphaltBump,
-      bumpScale: 0.11,
-      roughnessMap: this.texPack.asphaltRoughness,
-      roughness: 0.96,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    for (const seg of ROAD_SEGMENTS) {
+    // 2. Road & Highway Network across all 120 km² (layered Y elevations + polygonOffset eliminate ALL HQ/intersection Z-fighting!)
+    const makeRoadMat = (factor: number) =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: this.texPack.asphaltMap,
+        bumpMap: this.texPack.asphaltBump,
+        bumpScale: 0.11,
+        roughnessMap: this.texPack.asphaltRoughness,
+        roughness: 0.96,
+        polygonOffset: true,
+        polygonOffsetFactor: factor,
+        polygonOffsetUnits: factor,
+      });
+    const roadMatHighway = makeRoadMat(-4);
+    const roadMatEW = makeRoadMat(-2);
+    const roadMatNS = makeRoadMat(-1);
+    const roadMatDiag = makeRoadMat(-1.5);
+
+    for (let segIdx = 0; segIdx < ROAD_SEGMENTS.length; segIdx++) {
+      const seg = ROAD_SEGMENTS[segIdx];
       const trimmed = getTrimmedRoadSegment(seg);
       const fx = trimmed.fromX;
       const fz = trimmed.fromZ;
@@ -1581,8 +1595,14 @@ export class AlQadarifEngine {
       for (let i = 0; i < uv.count; i++) {
         uv.setY(i, uv.getY(i) * (len / 28));
       }
-      const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.position.set((fx + tx) / 2, 0.14, (fz + tz) / 2);
+      // Guarantee strictly separated Y heights across crossing/branching roads (and stay well below HQ concrete pad y=0.17)
+      const isEW = Math.abs(dx) >= Math.abs(dz) * 1.4;
+      const isNS = Math.abs(dz) >= Math.abs(dx) * 1.4;
+      const tierY = trimmed.isHighway ? 0.132 : isEW ? 0.114 : isNS ? 0.096 : 0.105;
+      const microY = (segIdx % 7) * 0.0018;
+      const mat = trimmed.isHighway ? roadMatHighway : isEW ? roadMatEW : isNS ? roadMatNS : roadMatDiag;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set((fx + tx) / 2, tierY + microY, (fz + tz) / 2);
       mesh.rotation.y = Math.atan2(dx, dz);
       mesh.receiveShadow = true;
       this.worldGroup.add(mesh);
@@ -1940,7 +1960,7 @@ export class AlQadarifEngine {
 
     // Rich foreground military dressing around HQ plaza (upgraded Tank & MRAP calibrated strictly to surface!)
     const plazaFrontZ = isFriendly ? hq.z + 32 : hq.z - 32;
-    const plazaTankRig = buildTankRig(this.texPack, faction);
+    const plazaTankRig = buildChieftainTankRig(this.texPack, faction);
     const ptX = hq.x - 16.5;
     const ptYaw = isFriendly ? -0.35 : Math.PI + 0.35;
     const ptPose = sampleFourWheelPose(ptX, plazaFrontZ, ptYaw, plazaTankRig.wheelPositions.fl, plazaTankRig.wheelPositions.fr, plazaTankRig.wheelPositions.rl, plazaTankRig.wheelPositions.rr);
@@ -2003,6 +2023,35 @@ export class AlQadarifEngine {
       roll: p4Pose.roll,
       speed: 0,
       throttle: 0,
+    });
+
+    // NEW Armored MRAP GLB placed directly BESIDE the existing Ukrainian Varta IMV (does NOT replace Varta!)
+    const newMrapRig = buildGlbMrapRig(this.texPack);
+    const nmX = hq.x + 21.8;
+    const nmZ = plazaFrontZ - (isFriendly ? 2.0 : -2.0);
+    const nmYaw = isFriendly ? 0.22 : Math.PI - 0.22;
+    const nmPose = sampleFourWheelPose(nmX, nmZ, nmYaw, newMrapRig.wheelPositions.fl, newMrapRig.wheelPositions.fr, newMrapRig.wheelPositions.rl, newMrapRig.wheelPositions.rr);
+    newMrapRig.group.position.set(nmX, nmPose.chassisY, nmZ);
+    newMrapRig.group.rotation.y = nmYaw;
+    newMrapRig.bodyGroup.rotation.set(nmPose.pitch, 0, -nmPose.roll);
+    this.worldGroup.add(newMrapRig.group);
+    this.vehicles.push({
+      id: `${hq.id}-mrap-glb`,
+      kind: 'vehicle',
+      faction,
+      mesh: newMrapRig.group,
+      rig: newMrapRig,
+      physics: createVehiclePhysicsState(nmX, nmZ, nmYaw, '4wd', false),
+      worldX: nmX,
+      worldY: nmPose.chassisY,
+      worldZ: nmZ,
+      yaw: nmYaw,
+      pitch: nmPose.pitch,
+      roll: nmPose.roll,
+      speed: 0,
+      throttle: 0,
+      hp: 360,
+      maxHp: 360,
     });
 
     // Rideable Tactical Desert Dirt Bike parked prominently near HQ entrance!
@@ -2405,7 +2454,7 @@ export class AlQadarifEngine {
       pitMark.rotation.x = -Math.PI / 2;
       pitMark.position.set(tx, 0.11, tz);
       this.worldGroup.add(pitMark);
-      const tankRig = isFriendly ? buildTankRig(this.texPack, faction) : buildEnemyTankRig(this.texPack);
+      const tankRig = buildChieftainTankRig(this.texPack, faction);
       const tYaw = isFriendly ? -Math.PI / 2 : Math.PI / 2;
       const tPose = sampleFourWheelPose(tx, tz, tYaw, tankRig.wheelPositions.fl, tankRig.wheelPositions.fr, tankRig.wheelPositions.rl, tankRig.wheelPositions.rr);
       tankRig.group.position.set(tx, tPose.chassisY, tz);
@@ -2627,9 +2676,10 @@ export class AlQadarifEngine {
       { idSuffix: 'pickup-west-2', kind: 'pickup', xOff: -44, zOff: 34, build: () => buildWarehouseTechnicalPickupRig() },
       // South ready row (extra Varta IMV MRAPs & Armored Tanks)
       { idSuffix: 'mrap-south-1', kind: 'vehicle', xOff: -18, zOff: 36, build: () => buildVartaImvRig(this.texPack) },
+      { idSuffix: 'mrap-glb-depot', kind: 'vehicle', xOff: -28, zOff: 36, build: () => buildGlbMrapRig(this.texPack) },
       { idSuffix: 'tech-south-1', kind: 'pickup', xOff: -4, zOff: 36, build: () => buildWarehouseTechnicalPickupRig() },
-      { idSuffix: 'tank-depot-1', kind: 'tank', xOff: 22, zOff: 36, build: () => (isFriendly ? buildTankRig(this.texPack, faction) : buildEnemyTankRig(this.texPack)) },
-      { idSuffix: 'tank-depot-2', kind: 'tank', xOff: 38, zOff: 36, build: () => (isFriendly ? buildTankRig(this.texPack, faction) : buildEnemyTankRig(this.texPack)) },
+      { idSuffix: 'tank-depot-1', kind: 'tank', xOff: 22, zOff: 36, build: () => buildChieftainTankRig(this.texPack, faction) },
+      { idSuffix: 'tank-depot-2', kind: 'tank', xOff: 38, zOff: 36, build: () => buildChieftainTankRig(this.texPack, faction) },
       // East utility row
       { idSuffix: 'mrap-east-1', kind: 'vehicle', xOff: 48, zOff: 0, build: () => buildVartaImvRig(this.texPack) },
     ];
@@ -3967,6 +4017,7 @@ export class AlQadarifEngine {
 
   private buildPlayerAndWeapons(): void {
     this.weaponRig.position.set(0.28, -0.24, -0.42);
+    this.weaponRig.visible = !this.thirdPerson && this.traversal === 'foot';
     this.camera.add(this.weaponRig);
 
     for (const id of WEAPON_ORDER) {
@@ -3976,9 +4027,9 @@ export class AlQadarifEngine {
       this.weaponModels.set(id, wm);
     }
 
-    this.soldierRig = buildTacticalSoldierRig(this.texPack);
+    this.soldierRig = buildKskOperatorRig(this.texPack);
     this.thirdPersonAvatar = this.soldierRig.root;
-    this.thirdPersonAvatar.visible = false;
+    this.thirdPersonAvatar.visible = this.thirdPerson && this.traversal === 'foot';
     this.scene.add(this.soldierRig.root);
   }
 
@@ -4179,7 +4230,7 @@ export class AlQadarifEngine {
 
     const useHeavy = this.shouldUseHeavyEffects(q);
     const shadowsEnabled = !this.isSoftwareGl && q !== 'mobile';
-    const nextShadowType = q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const nextShadowType = THREE.PCFSoftShadowMap;
     const shadowChanged =
       this.renderer.shadowMap.enabled !== shadowsEnabled || this.renderer.shadowMap.type !== nextShadowType;
 
@@ -4189,7 +4240,7 @@ export class AlQadarifEngine {
     if (this.sunLight) {
       this.sunLight.castShadow = shadowsEnabled;
       const shadowDim = q === 'ultra' ? 2048 : 1024;
-      const frustum = q === 'ultra' ? 95 : 70;
+      const frustum = q === 'ultra' ? 95 : 65;
       this.sunLight.shadow.camera.left = -frustum;
       this.sunLight.shadow.camera.right = frustum;
       this.sunLight.shadow.camera.top = frustum;
@@ -4416,6 +4467,7 @@ export class AlQadarifEngine {
     if (this.traversal === 'vehicle') {
       if (this.activeVehicle?.kind === 'tank') {
         if (code === 'KeyF') this.triggerInteract();
+        else if (code === 'KeyI' || code === 'Enter') this.toggleVehicleEngine();
         else if (code === 'KeyV') this.togglePerspective();
         else if (code === 'Space') {
           e.preventDefault();
@@ -4424,6 +4476,7 @@ export class AlQadarifEngine {
         return;
       }
       if (code === 'KeyE') this.triggerInteract();
+      else if (code === 'KeyI' || code === 'Enter') this.toggleVehicleEngine();
       else if (code === 'KeyV') this.togglePerspective();
       else if (code === 'KeyQ' || code === 'KeyG') {
         const nextGear: GearMode = this.activeVehicle?.physics?.gearMode === 'R' ? 'D' : 'R';
@@ -4522,6 +4575,31 @@ export class AlQadarifEngine {
     this.touchFiring = false;
     this.gameMode = 'playing';
     document.body.dataset.state = 'playing';
+    // Ensure custom KSK soldier / matching first-person hands & active weapon render immediately once built!
+    const onFoot = this.traversal === 'foot';
+    if (this.weaponRig) {
+      this.weaponRig.visible = onFoot && !this.thirdPerson;
+    }
+    if (this.thirdPersonAvatar) {
+      this.thirdPersonAvatar.visible = onFoot && this.thirdPerson;
+    }
+    for (const [id, wm] of this.weaponModels.entries()) {
+      wm.group.visible = id === this.weaponId;
+    }
+    if (this.soldierRig) {
+      animateSoldierRig(this.soldierRig, {
+        speedMps: this.currentFootSpeedMps,
+        maxRunSpeed: 12.2,
+        crouching: this.crouching,
+        grounded: this.grounded,
+        ads: this.ads,
+        weaponId: this.weaponId,
+        pitchRad: this.pitch,
+        recoil01: this.recoilKick,
+        elapsedSec: this.elapsed,
+        firstPersonHideHead: !this.thirdPerson,
+      });
+    }
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.emitSnapshot();
   }
@@ -4711,6 +4789,45 @@ export class AlQadarifEngine {
     this.emitSnapshot();
   }
 
+  public startVehicleEngine(): void {
+    const v = this.activeVehicle;
+    const p = v?.physics;
+    if (!v || !p || p.engineRunning) return;
+    this.sound.unlock();
+    p.engineRunning = true;
+    p.rpm = 0.28;
+    const fallbackProfile =
+      v.kind === 'bike' ? 'bike' : v.kind === 'tank' ? 'tank' : v.kind === 'truck' ? 'truck' : v.kind === 'pickup' ? 'pickup' : 'varta';
+    this.sound.playEngineStart(v.rig?.soundProfile ?? fallbackProfile);
+    this.notify('تم تشغيل المحرك');
+    this.emitSnapshot();
+  }
+
+  public toggleVehicleEngine(): void {
+    const v = this.activeVehicle;
+    const p = v?.physics;
+    if (!v || !p) return;
+    if (!p.engineRunning) {
+      this.startVehicleEngine();
+    } else {
+      this.sound.unlock();
+      p.engineRunning = false;
+      p.rpm = 0;
+      this.sound.playGearShiftClunk();
+      this.notify('تم إطفاء المحرك');
+      this.emitSnapshot();
+    }
+  }
+
+  private rebuildFootVehicleObstacles(exclude: DrivableEntity | null): void {
+    this._footVehiclesBuf.length = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const veh = this.vehicles[i];
+      if (veh.destroyed || veh.kind === 'jet' || veh === exclude) continue;
+      this._footVehiclesBuf.push({ x: veh.worldX, z: veh.worldZ, yaw: veh.yaw, kind: veh.kind });
+    }
+  }
+
   public setVehicleHorn(active: boolean): void {
     this.sound.unlock();
     this.vehicleHornActive = active;
@@ -4747,19 +4864,20 @@ export class AlQadarifEngine {
       v.physics.vz += Math.cos(worldYaw) * 2.6;
       v.physics.pitchVel += 0.24;
     }
-    const fwd = new THREE.Vector3(
+    this._tmpForward.set(
       -Math.sin(worldYaw) * Math.cos(this.tankCannonPitch),
       Math.sin(this.tankCannonPitch),
       -Math.cos(worldYaw) * Math.cos(this.tankCannonPitch),
     ).normalize();
     const startW = new THREE.Vector3(
-      v.worldX + fwd.x * 6.8,
-      v.worldY + 2.15 + fwd.y * 6.8,
-      v.worldZ + fwd.z * 6.8,
+      v.worldX + this._tmpForward.x * 6.8,
+      v.worldY + 2.15 + this._tmpForward.y * 6.8,
+      v.worldZ + this._tmpForward.z * 6.8,
     );
-    const localMuzzle = new THREE.Vector3(startW.x - this.originX, startW.y, startW.z - this.originZ);
-    this.destruction.spawnParticles(localMuzzle, 22, 0xffd27a, 15, 0.55);
-    this.destruction.spawnParticles(localMuzzle, 14, 0x9ca3af, 7.5, 1.35);
+    this._tmpVec3B.set(startW.x - this.originX, startW.y, startW.z - this.originZ);
+    this.destruction.spawnParticles(this._tmpVec3B, 22, 0xffd27a, 15, 0.55);
+    this.destruction.spawnParticles(this._tmpVec3B, 14, 0x9ca3af, 7.5, 1.35);
+    const fwd = this._tmpForward;
 
     const shellMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.16, 0.19, 1.45, 8),
@@ -4772,7 +4890,7 @@ export class AlQadarifEngine {
     this.missiles.push({
       mesh: shellMesh,
       worldPos: startW,
-      vel: fwd.multiplyScalar(145),
+      vel: fwd.clone().multiplyScalar(145),
       life: 4.8,
       isArtillery: true,
     });
@@ -4800,13 +4918,13 @@ export class AlQadarifEngine {
     this.sound.playHeavyMg();
     this.trauma = Math.min(1, this.trauma + 0.12);
 
-    // Exact world-space muzzle origin from turretPivot
+    // Exact world-space muzzle origin from turretPivot (zero GC scratch vectors)
     v.rig.turretPivot.updateMatrixWorld(true);
-    const muzzleWorld = new THREE.Vector3(0, 0.52, -1.45);
+    const muzzleWorld = this._tmpVec3C.set(0, 0.52, -1.45);
     v.rig.turretPivot.localToWorld(muzzleWorld);
     const turretYaw = v.yaw + v.rig.turretPivot.rotation.y;
     const spread = 0.018;
-    const dir = new THREE.Vector3(
+    const dir = this._tmpForward.set(
       -Math.sin(turretYaw) + (Math.random() - 0.5) * spread,
       -0.02 + (Math.random() - 0.5) * spread,
       -Math.cos(turretYaw) + (Math.random() - 0.5) * spread,
@@ -5121,9 +5239,15 @@ export class AlQadarifEngine {
         this.notify(ARABIC_LABELS.prompts.boardJet);
       } else {
         if (!nearVeh.physics) {
-          nearVeh.physics = createVehiclePhysicsState(nearVeh.worldX, nearVeh.worldZ, nearVeh.yaw);
+          nearVeh.physics = createVehiclePhysicsState(nearVeh.worldX, nearVeh.worldZ, nearVeh.yaw, '4wd', true);
+        } else {
+          // Immediately start engine on boarding so gas, brakes, and steering unlock cleanly from frame 1!
+          nearVeh.physics.engineRunning = true;
+          nearVeh.physics.rpm = Math.max(0.24, nearVeh.physics.rpm);
         }
-        // Auto-board selected friendly squad soldiers visibly into non-bike vehicle seats!
+        const fallbackProfile =
+          nearVeh.kind === 'bike' ? 'bike' : nearVeh.kind === 'tank' ? 'tank' : nearVeh.kind === 'truck' ? 'truck' : nearVeh.kind === 'pickup' ? 'pickup' : 'varta';
+        // Auto-board selected friendly squad soldiers cleanly into non-bike vehicle seats!
         if (nearVeh.kind !== 'bike') {
           this.autoBoardSelectedSquad(nearVeh);
         }
@@ -5135,8 +5259,10 @@ export class AlQadarifEngine {
         this.camera.position.set(lx + Math.sin(nearVeh.yaw) * dist, nearVeh.worldY + height, lz + Math.cos(nearVeh.yaw) * dist);
         this.camera.lookAt(lx - Math.sin(nearVeh.yaw) * 4.5, nearVeh.worldY + (nearVeh.kind === 'bike' ? 1.25 : 1.85), lz - Math.cos(nearVeh.yaw) * 4.5);
         this.thirdPerson = true; // Heroic chase camera by default on boarding
+        this.sound.unlock();
         this.sound.playVehicleDoorSlam();
-        this.notify(nearVeh.kind === 'bike' ? 'ركوب الدراجة النارية' : ARABIC_LABELS.prompts.driveArmor);
+        this.sound.playEngineStart(nearVeh.rig?.soundProfile ?? fallbackProfile);
+        this.notify('تم تشغيل المحرك — جاهز للقيادة');
       }
       this.emitSnapshot();
       return;
@@ -5349,8 +5475,8 @@ export class AlQadarifEngine {
     this._raycaster.far = spec.range;
     const hits = this._raycaster.intersectObjects(this.destruction.shootables, false);
 
-    const dir = this._raycaster.ray.direction.clone();
-    const muzzleOrigin = new THREE.Vector3(
+    const dir = this._tmpForward.copy(this._raycaster.ray.direction);
+    const muzzleOrigin = this._tmpVec3C.set(
       this.camera.position.x + this.originX + dir.x * 1.1,
       this.camera.position.y + dir.y * 1.1 - 0.14,
       this.camera.position.z + this.originZ + dir.z * 1.1,
@@ -5372,7 +5498,7 @@ export class AlQadarifEngine {
       this.missiles.push({
         mesh: rMesh,
         worldPos: startW,
-        vel: dir.multiplyScalar(84),
+        vel: dir.clone().multiplyScalar(84),
         life: 4.5,
         isArtillery: false,
       });
@@ -5380,13 +5506,13 @@ export class AlQadarifEngine {
       return;
     }
 
-    // Eject spinning brass 5.56mm/9mm shell casing!
+    // Eject spinning brass 5.56mm/9mm shell casing (zero alloc)!
     this._tmpRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    this.vfx.spawnShellCasing(muzzleOrigin, this._tmpRight, new THREE.Vector3(0, 1, 0), false);
+    this.vfx.spawnShellCasing(muzzleOrigin, this._tmpRight, this._tmpUp, false);
 
     // Check ray hit against Enemy Soldiers & Enemy Vehicles first!
     let hitEntity = false;
-    const endDefault = muzzleOrigin.clone().addScaledVector(dir, 95);
+    const endDefault = this._tmpVec3D.copy(muzzleOrigin).addScaledVector(dir, 95);
     const dmg = this.weaponId === 'pistol' ? 28 : 42;
     let bestT = spec.range;
     let hitSoldier: SoldierAiEntity | null = null;
@@ -5423,13 +5549,13 @@ export class AlQadarifEngine {
     }
     if (hitSoldier) {
       hitEntity = true;
-      const hitPt = muzzleOrigin.clone().addScaledVector(dir, bestT);
+      const hitPt = this._tmpVec3E.copy(muzzleOrigin).addScaledVector(dir, bestT);
       this.vfx.spawnTracer(muzzleOrigin, hitPt, 0xffe07d);
       this.damageSoldier(hitSoldier, dmg, dir.x, dir.z, false);
       this.hitMarkerTimer = 0.22;
     } else if (hitVeh) {
       hitEntity = true;
-      const hitPt = muzzleOrigin.clone().addScaledVector(dir, bestT);
+      const hitPt = this._tmpVec3E.copy(muzzleOrigin).addScaledVector(dir, bestT);
       this.vfx.spawnTracer(muzzleOrigin, hitPt, 0xffe07d);
       this.damageVehicle(hitVeh, dmg * 0.65);
       this.sound.playMetalRicochet();
@@ -5449,15 +5575,15 @@ export class AlQadarifEngine {
       );
       if (civHit) {
         hitEntity = true;
-        const hitPt = new THREE.Vector3(civHit.hitX, civHit.hitY, civHit.hitZ);
-        this.vfx.spawnTracer(muzzleOrigin, hitPt, 0xffe07d);
+        this._tmpVec3E.set(civHit.hitX, civHit.hitY, civHit.hitZ);
+        this.vfx.spawnTracer(muzzleOrigin, this._tmpVec3E, 0xffe07d);
         this._tmpVec3B.set(civHit.hitX - this.originX, civHit.hitY, civHit.hitZ - this.originZ);
         this.destruction.spawnParticles(this._tmpVec3B, 6, 0xef4444, 5.2, 0.32);
         this.triggerCivilianPoliceReport(civHit.isShepherd);
         this.hitMarkerTimer = 0.22;
       } else if (hits.length > 0) {
-        const wEnd = new THREE.Vector3(hits[0].point.x + this.originX, hits[0].point.y, hits[0].point.z + this.originZ);
-        this.vfx.spawnTracer(muzzleOrigin, wEnd, 0xffe07d);
+        this._tmpVec3E.set(hits[0].point.x + this.originX, hits[0].point.y, hits[0].point.z + this.originZ);
+        this.vfx.spawnTracer(muzzleOrigin, this._tmpVec3E, 0xffe07d);
       } else {
         this.vfx.spawnTracer(muzzleOrigin, endDefault, 0xffe07d);
       }
@@ -5470,13 +5596,16 @@ export class AlQadarifEngine {
 
     if (hits.length > 0) {
       const hit = hits[0];
-      const worldHit = new THREE.Vector3(
+      const worldHit = this._tmpVec3E.set(
         hit.point.x + this.originX,
         hit.point.y,
         hit.point.z + this.originZ,
       );
-      const normal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
-      this._tmpNormal.copy(normal);
+      if (hit.face) {
+        this._tmpNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+      } else {
+        this._tmpNormal.set(0, 1, 0);
+      }
 
       const prop = this.destruction.propByMesh.get(hit.object);
       if (prop && !prop.broken) {
@@ -5510,11 +5639,11 @@ export class AlQadarifEngine {
           this.sound.playSandImpact();
           if (this.weaponId === 'pistol') {
             // Strict pistol rule: bullet hole + tiny plaster puff only!
-            this.destruction.stampBulletHole(worldHit, normal, this.originX, this.originZ);
+            this.destruction.stampBulletHole(worldHit, this._tmpNormal, this.originX, this.originZ);
             this.destruction.spawnParticles(hit.point, 4, 0xd8cbb6, 2.8, 0.38);
           } else {
             // Rifle progressively erodes sub-cells -> Cracked -> Chipped -> Breached (rebar visible)
-            this.destruction.stampBulletHole(worldHit, normal, this.originX, this.originZ);
+            this.destruction.stampBulletHole(worldHit, this._tmpNormal, this.originX, this.originZ);
             this.destruction.applyCellDamage(cell, spec.wallDamage, hit.point, true);
             this.hitstopTimer = Math.max(this.hitstopTimer, spec.hitstopSec);
           }
@@ -6182,8 +6311,11 @@ export class AlQadarifEngine {
     if (!blockedByDoor) {
       // Swept AABB push-out collision against ALL city buildings, rocks, walls, checkpoints & props!
       const resolved = resolvePlayerAabbCollisions(nextX, nextZ, 0.46, this.vehicleColliders, this.playerY);
-      this.playerX = resolved.x;
-      this.playerZ = resolved.z;
+      // Solid parked-vehicle OBB collision so the player stands beside cars instead of clipping inside!
+      this.rebuildFootVehicleObstacles(null);
+      const vRes = resolveFootVehicleCollisions(resolved.x, resolved.z, 0.5, this._footVehiclesBuf, this._footVehicleOut);
+      this.playerX = vRes.x;
+      this.playerZ = vRes.z;
     }
     const clamped = clampToWorld(this.playerX, this.playerZ, 40);
     this.playerX = clamped.x;
@@ -6471,7 +6603,8 @@ export class AlQadarifEngine {
         v.rig.turretPivot.rotation.y = THREE.MathUtils.damp(v.rig.turretPivot.rotation.y, this.tankTurretYaw, 10, dt);
         if (v.rig.cannonPivot) {
           v.rig.cannonPivot.rotation.x = THREE.MathUtils.damp(v.rig.cannonPivot.rotation.x, this.tankCannonPitch, 10, dt);
-          v.rig.cannonPivot.position.z = -2.0 + this.tankRecoil * 0.48;
+          const cannonBaseZ = (v.rig.cannonPivot.userData.baseZ as number | undefined) ?? -2.0;
+          v.rig.cannonPivot.position.z = cannonBaseZ + this.tankRecoil * 0.48;
         }
       } else if (v.rig.turretPivot) {
         v.rig.turretPivot.rotation.y = THREE.MathUtils.damp(v.rig.turretPivot.rotation.y, -p.steerAngle * 0.22, 6, dt);
@@ -6480,6 +6613,13 @@ export class AlQadarifEngine {
           v.rig.turretPivot.userData.baseZ = v.rig.turretPivot.position.z;
         }
         v.rig.turretPivot.position.z = v.rig.turretPivot.userData.baseZ + this.vehicleWeaponRecoil * 0.09;
+      }
+      // Drive GLB skeletal MRAP bones (steering, spinning wheels, roof M2 turret, interior lighting!)
+      const syncMrap = v.rig.bodyGroup.userData.syncMrapBones as
+        | ((steer: number, spin: number, turretY: number, cannonX: number, engineOn: boolean) => void)
+        | undefined;
+      if (syncMrap) {
+        syncMrap(p.steerAngle, p.wheelSpin, -p.steerAngle * 0.2, 0, Boolean(p.engineRunning));
       }
       const braking = brake > 0.05 || handbrake;
       for (const bm of v.rig.brakeLightMats) {
@@ -6557,9 +6697,9 @@ export class AlQadarifEngine {
               ? 'pickup'
               : 'varta';
     this.sound.updateVehicleAudio(
-      true,
+      Boolean(p.engineRunning),
       p.rpm,
-      throttle,
+      p.engineRunning ? throttle : 0,
       p.slipIntensity,
       Math.hypot(p.vx, p.vz),
       !onAsphalt,
@@ -6900,6 +7040,7 @@ export class AlQadarifEngine {
         this.activeVehicle && this.activeVehicle.kind !== 'jet' ? this.activeVehicle.kind : 'vehicle',
       vehicleOnAsphalt: this.lastVehicleOnAsphalt,
       vehicleStuck: Boolean(this.activeVehicle?.physics?.isStuck),
+      vehicleEngineRunning: Boolean(this.activeVehicle?.physics?.engineRunning),
       hasMountedWeapon: Boolean(
         this.activeVehicle &&
         this.activeVehicle.kind !== 'bike' &&
@@ -7103,7 +7244,7 @@ export class AlQadarifEngine {
     ];
     for (let i = 0; i < allyOffsets.length; i++) {
       const [ax, az, nameAr, roleAr] = allyOffsets[i];
-      const rig = buildTacticalSoldierRig(this.texPack);
+      const rig = buildSandSoldierRig(this.texPack);
       const y = sampleDriveSurfaceHeight(ax, az).y;
       rig.root.position.set(ax, y, az);
       rig.root.rotation.y = Math.PI;
@@ -7211,7 +7352,7 @@ export class AlQadarifEngine {
     ];
     for (let i = 0; i < enemySpots.length; i++) {
       const [ex, ez] = enemySpots[i];
-      const rig = buildEnemySoldierRig(this.texPack);
+      const rig = buildSandSoldierRig(this.texPack);
       const y = sampleDriveSurfaceHeight(ex, ez).y;
       rig.root.position.set(ex, y, ez);
       rig.root.rotation.y = Math.PI / 2;
@@ -7930,7 +8071,8 @@ export class AlQadarifEngine {
           this.sound.playExplosion(true);
           this.vfx?.stampJetSkidTrench(v.worldX, gY, v.worldZ, v.yaw);
           this.vfx?.addBurningSmoke(v.worldX, gY + 1.2, v.worldZ, true, true, 65);
-          this.destruction.triggerExplosion(new THREE.Vector3(v.worldX, gY + 1, v.worldZ), 420, 18, this.originX, this.originZ);
+          this._tmpVec3C.set(v.worldX, gY + 1, v.worldZ);
+          this.destruction.triggerExplosion(this._tmpVec3C, 420, 18, this.originX, this.originZ);
           this.darkenVehicleWreck(v.mesh, 0.2);
         }
       }
@@ -7963,6 +8105,7 @@ export class AlQadarifEngine {
     }
 
     // 4. Soldier AI (friendly squad orders + hostile patrols & bursts with crimson tracers)
+    this.rebuildFootVehicleObstacles(null);
     for (let i = 0; i < this.soldiers.length; i++) {
       const s = this.soldiers[i];
       if (!s.alive || s.inVehicle) continue;
@@ -8000,11 +8143,9 @@ export class AlQadarifEngine {
           if (target) {
             s.fireCooldown = 0.85 + Math.random() * 0.6;
             s.yaw = Math.atan2(target.worldX - s.worldX, target.worldZ - s.worldZ);
-            this.vfx?.spawnTracer(
-              new THREE.Vector3(s.worldX, s.worldY + 1.35, s.worldZ),
-              new THREE.Vector3(target.worldX, target.worldY + 1.15, target.worldZ),
-              0x7ef2ff,
-            );
+            this._tmpVec3C.set(s.worldX, s.worldY + 1.35, s.worldZ);
+            this._tmpVec3D.set(target.worldX, target.worldY + 1.15, target.worldZ);
+            this.vfx?.spawnTracer(this._tmpVec3C, this._tmpVec3D, 0x7ef2ff);
             this.damageSoldier(target, 16, target.worldX - s.worldX, target.worldZ - s.worldZ, false);
           }
         }
@@ -8015,11 +8156,13 @@ export class AlQadarifEngine {
           s.yaw = Math.atan2(this.playerX - s.worldX, this.playerZ - s.worldZ);
           if (s.fireCooldown <= 0 && distPlayer > 6) {
             s.fireCooldown = 1.15 + Math.random() * 0.85;
-            this.vfx?.spawnTracer(
-              new THREE.Vector3(s.worldX, s.worldY + 1.35, s.worldZ),
-              new THREE.Vector3(this.playerX + (Math.random() - 0.5) * 3.5, this.playerY + 1.1, this.playerZ + (Math.random() - 0.5) * 3.5),
-              0xff4b3a,
+            this._tmpVec3C.set(s.worldX, s.worldY + 1.35, s.worldZ);
+            this._tmpVec3D.set(
+              this.playerX + (Math.random() - 0.5) * 3.5,
+              this.playerY + 1.1,
+              this.playerZ + (Math.random() - 0.5) * 3.5,
             );
+            this.vfx?.spawnTracer(this._tmpVec3C, this._tmpVec3D, 0xff4b3a);
             if (distPlayer < 72 && Math.random() < 0.25 && this.traversal === 'foot') {
               if (this.armor > 0) this.armor = Math.max(0, this.armor - 4);
               else this.health = Math.max(10, this.health - 4);
@@ -8038,6 +8181,13 @@ export class AlQadarifEngine {
           s.worldZ += (dz / d) * speed * dt;
           s.yaw = Math.atan2(dx, dz);
         }
+      }
+
+      // Keep AI soldiers solidly outside all parked vehicles (never clip through cars/MRAPs/tanks!)
+      if (this._footVehiclesBuf.length > 0) {
+        const aiCol = resolveFootVehicleCollisions(s.worldX, s.worldZ, 0.45, this._footVehiclesBuf, this._footVehicleOut);
+        s.worldX = aiCol.x;
+        s.worldZ = aiCol.z;
       }
 
       s.worldY = sampleDriveSurfaceHeight(s.worldX, s.worldZ).y;
