@@ -49,6 +49,12 @@ export function LoadingScreen({ visible, progress, onComplete }: LoadingScreenPr
       }, 28);
       return () => window.clearInterval(timer);
     }
+    // Hard safety timeout so slow/restricted In-App Browsers never hang forever on the loading screen
+    const hardTimeout = window.setTimeout(() => {
+      setDisplayPct(100);
+      window.setTimeout(onComplete, 16);
+    }, 8000);
+    return () => window.clearTimeout(hardTimeout);
   }, [visible, progress, onComplete]);
 
   if (!visible) return null;
@@ -90,7 +96,7 @@ export function LoadingScreen({ visible, progress, onComplete }: LoadingScreenPr
         </div>
 
         <div className="hud-stroke text-center text-sm font-black tracking-wide text-[#fff8e7] sm:text-base tabular-nums">
-          {`جاري تحميل اللعبة... (${displayPct}%)`}
+          {`جاري تحميل المعركة... (${displayPct}%)`}
         </div>
 
         <div className="hud-stroke max-w-2xl text-center text-[11px] font-bold text-[#fbbf24] sm:text-xs">

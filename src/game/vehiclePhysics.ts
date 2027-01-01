@@ -25,6 +25,8 @@ export interface VehicleColliderBox {
   /** If present, small wooden crates / barriers shatter on vehicle contact instead of stopping the vehicle. */
   destructiblePropId?: string;
   kind?: 'wall' | 'building' | 'rock' | 'tree' | 'curb' | 'crate' | 'pole' | 'flagpole';
+  /** If true, blocks vehicles solidly while letting on-foot players enter through doors and climb stairs. */
+  vehicleOnly?: boolean;
 }
 
 export interface VehicleSpec {
@@ -670,7 +672,7 @@ export function resolvePlayerAabbCollisions(
 
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
-    if (b.kind === 'curb') continue;
+    if (b.kind === 'curb' || b.vehicleOnly) continue;
     const obsH = b.height ?? 3.0;
     if (obsH <= 0.55 || playerY >= obsH - 0.1) continue;
 

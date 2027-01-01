@@ -9,6 +9,7 @@ import {
   stepVehiclePhysics,
   tryShiftGearMode,
   VEHICLE_SPECS,
+  type VehicleColliderBox,
 } from './vehiclePhysics';
 
 test('asphalt lock rapidly damps lateral sliding velocity', () => {
@@ -369,3 +370,23 @@ test('default vehicle state starts ready to drive with responsive left/right/rev
   }
   assert.ok(rev.vForward < 0 && rev.yaw < -0.1, `reversing with left wheel lock must invert yaw negative, got yaw=${rev.yaw}`);
 });
+
+test('vehicleOnly enterable building collider blocks vehicles while letting on-foot players walk inside', () => {
+  const colliders: VehicleColliderBox[] = [
+    { minX: -10, maxX: 10, minZ: -10, maxZ: 10, height: 18, kind: 'building', vehicleOnly: true },
+    { minX: -10, maxX: -8.8, minZ: -10, maxZ: 10, height: 18, kind: 'wall' },
+  ];
+  // On-foot player walking through center doorway enters cleanly
+  const playerDoor = resolvePlayerAabbCollisions(0, 0, 0.45, colliders, 0);
+  assert.equal(playerDoor.hit, false);
+  // On-foot player walking into solid side wall gets pushed out
+  const playerWall = resolvePlayerAabbCollisions(-9.2, 0, 0.45, colliders, 0);
+  assert.equal(playerWall.hit, true);
+  // Vehicle driving toward building stops solidly outside footprint
+  const car = createVehiclePhysicsState(0, 14, 0);
+  for (let i = 0; i < 40; i++) {
+    stepVehiclePhysics(car, 'vehicle', { gas: 1, brake: 0, steerInput: 0, handbrake: false, onAsphalt: true, elapsedTime: i * 0.03 }, 0.03, colliders);
+  }
+  assert.ok(car.z >= 10, `vehicle must stop outside enterable building wall, got z=${car.z.toFixed(2)}`);
+});
+

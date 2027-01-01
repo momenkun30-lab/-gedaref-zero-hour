@@ -79,6 +79,7 @@ import { buildKskOperatorRig } from './kskOperatorModel';
 import { buildSandSoldierRig } from './sandSoldierModel';
 import { buildJetGlbRig, type JetGlbRig } from './jetGlbModel';
 import { buildMohajerOrTacticalDrone, type UpgradedDroneRig } from './mohajerDroneModel';
+import { buildTorreGartenTower } from './cityGlbBuildings';
 import {
   cycleHardpointIndex,
   stepDroneTakeoffRoll,
@@ -605,6 +606,7 @@ export class AlQadarifEngine {
   private backgroundChunkIdx = 0;
   private backgroundTimerId = 0;
   private _verifyHoldCam = false;
+  private _shadowTick = 0;
   private loadProgress = 10;
   private loadStageAr = 'تهيئة المحرك ثلاثي الأبعاد...';
   private damageFlashTimer = 0;
@@ -1184,6 +1186,7 @@ export class AlQadarifEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1191,19 +1194,25 @@ export class AlQadarifEngine {
     this.renderer.setPixelRatio(this.getTargetDpr());
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.quality !== 'mobile';
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.quality === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = this.quality === 'ultra' && !this.isSoftwareGl;
     this.canUseHalfFloatRT = canRenderHalfFloat(this.renderer);
     this.container.appendChild(this.renderer.domElement);
   }
 
+  private isInAppBrowser(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    return /FBAN|FBAV|Instagram|WhatsApp|Line\/|Twitter|Snapchat|; wv\)/i.test(navigator.userAgent || '');
+  }
+
   private getTargetDpr(): number {
     if (this.isSoftwareGl) return 1;
-    const cap = this.quality === 'ultra' ? 2.0 : this.quality === 'balanced' ? 1.25 : 1.0;
+    const cap = this.quality === 'ultra' ? 1.5 : this.quality === 'balanced' ? 1.1 : 1.0;
     return Math.min(window.devicePixelRatio || 1, cap);
   }
 
   private shouldUseHeavyEffects(q: GraphicsQuality = this.quality): boolean {
-    return q === 'ultra' && !this.isSoftwareGl;
+    return q === 'ultra' && !this.isSoftwareGl && !this.isInAppBrowser();
   }
 
   private getFogMultiplier(q: GraphicsQuality = this.quality): number {
@@ -2820,6 +2829,61 @@ export class AlQadarifEngine {
       this.registerBuilding(data);
     }
 
+    // Real GLB Urban Landmark Towers (`torre_garten_tamano_real.glb`, merged into ~50 draw calls!)
+    // Placed in a repeating urban rhythm every 3–4 blocks alongside the highway & city core, grounded flush on terrain.
+    const torrePlacements: Array<{ id: string; x: number; z: number; rotY: number }> = [
+      { id: 'tg-core-n1', x: -115, z: -72, rotY: 0 },
+      { id: 'tg-core-n2', x: 115, z: -72, rotY: 0 },
+      { id: 'tg-core-s1', x: -125, z: 78, rotY: Math.PI },
+      { id: 'tg-core-s2', x: 125, z: 78, rotY: Math.PI },
+      { id: 'tg-east-1', x: 420, z: -84, rotY: 0 },
+      { id: 'tg-east-2', x: 468, z: -84, rotY: 0 },
+      { id: 'tg-west-1', x: -420, z: -84, rotY: 0 },
+      { id: 'tg-west-2', x: -468, z: -84, rotY: 0 },
+    ];
+    for (const tp of torrePlacements) {
+      const gY = getGroundHeight(tp.x, tp.z);
+      const t = buildTorreGartenTower(this.worldGroup, this.texPack, this.destruction, {
+        id: tp.id,
+        worldX: tp.x,
+        worldZ: tp.z,
+        groundY: gY,
+        rotY: tp.rotY,
+        castShadow: this.quality === 'ultra',
+      });
+      this.doors.push(t.door);
+      this.buildings.push({
+        nameAr: 'برج جارتن',
+        worldX: tp.x,
+        worldZ: tp.z,
+        width: t.halfW * 2,
+        depth: t.halfD * 2,
+        floors: 2,
+        floorHeight: 4.1,
+        slabs: t.slabs,
+        stairs: t.stairs,
+        doors: [t.door],
+        rotors: [],
+        roofY: gY + t.height,
+      });
+      // Solid vehicle barrier on full footprint so cars stop on contact
+      this.vehicleColliders.push({
+        minX: tp.x - t.halfW,
+        maxX: tp.x + t.halfW,
+        minZ: tp.z - t.halfD,
+        maxZ: tp.z + t.halfD,
+        height: t.height,
+        kind: 'building',
+        vehicleOnly: true,
+      });
+      // Solid back & side walls for on-foot players while leaving the front hinged doorway enterable!
+      this.vehicleColliders.push(
+        { minX: tp.x - t.halfW, maxX: tp.x - t.halfW + 1.2, minZ: tp.z - t.halfD, maxZ: tp.z + t.halfD, height: t.height, kind: 'wall' },
+        { minX: tp.x + t.halfW - 1.2, maxX: tp.x + t.halfW, minZ: tp.z - t.halfD, maxZ: tp.z + t.halfD, height: t.height, kind: 'wall' },
+        { minX: tp.x - t.halfW, maxX: tp.x + t.halfW, minZ: tp.z - t.halfD, maxZ: tp.z - t.halfD + 1.2, height: t.height, kind: 'wall' },
+      );
+    }
+
     // Highway Fuel Stations ("وقود")
     for (const fx of [-2400, 2400]) {
       const canopy = new THREE.Mesh(
@@ -3357,13 +3421,13 @@ export class AlQadarifEngine {
     });
 
     const lampList: Array<{ x: number; z: number; ry: number; s: number }> = [];
-    // Highway lamps
-    for (let lx = -5800; lx <= 5800; lx += 220) {
+    // Highway lamps from military camp -> desert -> central city -> enemy camp (tighter spacing, flush grounded!)
+    for (let lx = -5800; lx <= 5800; lx += 140) {
       for (const side of [-1, 1]) {
         lampList.push({ x: lx, z: side * 14.5, ry: side === 1 ? Math.PI : 0, s: 1 });
       }
     }
-    // Camp HQ approach road lamps framing the plaza
+    // Camp HQ approach road lamps framing the plazas
     for (const side of [-1, 1]) {
       for (let z = -66; z <= -18; z += 16) {
         lampList.push({ x: -4800 + side * 9.8, z, ry: side === 1 ? -Math.PI / 2 : Math.PI / 2, s: 0.92 });
@@ -3374,8 +3438,21 @@ export class AlQadarifEngine {
     }
     const lampPoleInst = new THREE.InstancedMesh(curvedPoleGeo, poleMat, lampList.length);
     const lampHeadInst = new THREE.InstancedMesh(lampHeadGeo, lampHeadMat, lampList.length);
+    // Lightweight additive warm sand-lit ground glow pool under lamps (zero expensive point lights!)
+    const poolGeo = new THREE.CircleGeometry(6.8, 16);
+    poolGeo.rotateX(-Math.PI / 2);
+    const poolMat = new THREE.MeshBasicMaterial({
+      color: 0xffc86b,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const lampPoolInst = new THREE.InstancedMesh(poolGeo, poolMat, lampList.length);
+
     lampList.forEach((l, i) => {
-      dummy.position.set(l.x, 0, l.z);
+      const groundY = getGroundHeight(l.x, l.z);
+      dummy.position.set(l.x, groundY, l.z);
       dummy.rotation.set(0, l.ry, 0);
       dummy.scale.setScalar(l.s);
       dummy.updateMatrix();
@@ -3386,11 +3463,19 @@ export class AlQadarifEngine {
 
       const hx = l.x + Math.sin(l.ry) * 2.25 * l.s;
       const hz = l.z + Math.cos(l.ry) * 2.25 * l.s;
-      dummy.position.set(hx, 9.35 * l.s, hz);
+      dummy.position.set(hx, groundY + 9.35 * l.s, hz);
       dummy.rotation.set(0, l.ry, 0);
       dummy.scale.setScalar(l.s);
       dummy.updateMatrix();
       lampHeadInst.setMatrixAt(i, dummy.matrix);
+
+      // Flush glowing sand pool directly beneath each lamp fixture
+      dummy.position.set(hx, getGroundHeight(hx, hz) + 0.06, hz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(l.s);
+      dummy.updateMatrix();
+      lampPoolInst.setMatrixAt(i, dummy.matrix);
+
       this.vehicleColliders.push({
         minX: l.x - 0.38,
         maxX: l.x + 0.38,
@@ -3407,15 +3492,16 @@ export class AlQadarifEngine {
           fresnelPower: 1.95,
           verticalPower: 1.5,
           dustStrength: 0.36,
-          maxDist: 460,
+          maxDist: 420,
         });
-        cone.position.set(hx, 9.28 * l.s, hz);
+        cone.position.set(hx, groundY + 9.28 * l.s, hz);
         this.worldGroup.add(cone);
       }
     });
     lampPoleInst.computeBoundingSphere();
     lampHeadInst.computeBoundingSphere();
-    this.worldGroup.add(lampPoleInst, lampHeadInst);
+    lampPoolInst.computeBoundingSphere();
+    this.worldGroup.add(lampPoleInst, lampHeadInst, lampPoolInst);
 
     // 5. Desert Boulders & Rocky Outcrops (460 instances with ochre/sandstone setColorAt tinting!)
     const rockGeo = new THREE.DodecahedronGeometry(2.6, 1);
@@ -3694,11 +3780,15 @@ export class AlQadarifEngine {
     this.doors.push(...data.doors);
     this.rotors.push(...data.rotors);
     if (data.elevator) this.elevators.push(data.elevator);
+    // Enterable buildings block vehicles solidly outside their footprint while allowing on-foot players through open doors & stairs!
     this.vehicleColliders.push({
       minX: data.worldX - data.width / 2,
       maxX: data.worldX + data.width / 2,
       minZ: data.worldZ - data.depth / 2,
       maxZ: data.worldZ + data.depth / 2,
+      height: data.roofY,
+      kind: 'building',
+      vehicleOnly: true,
     });
   }
 
@@ -4258,13 +4348,13 @@ export class AlQadarifEngine {
 
     const useHeavy = this.shouldUseHeavyEffects(q);
     const shadowsEnabled = !this.isSoftwareGl && q !== 'mobile';
-    const nextShadowType = THREE.PCFSoftShadowMap;
+    const nextShadowType = q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     const shadowChanged =
       this.renderer.shadowMap.enabled !== shadowsEnabled || this.renderer.shadowMap.type !== nextShadowType;
 
     this.renderer.shadowMap.enabled = shadowsEnabled;
     this.renderer.shadowMap.type = nextShadowType;
-    this.renderer.shadowMap.autoUpdate = shadowsEnabled;
+    this.renderer.shadowMap.autoUpdate = q === 'ultra' && shadowsEnabled;
     if (this.sunLight) {
       this.sunLight.castShadow = shadowsEnabled;
       const shadowDim = q === 'ultra' ? 2048 : 1024;
@@ -5921,7 +6011,7 @@ export class AlQadarifEngine {
       this.skyUniforms.uTime.value = this.elapsed;
       this.skyMesh.position.copy(this.camera.position);
 
-      // Keep shadow frustum anchored tightly around camera
+      // Keep shadow frustum anchored tightly around camera; refresh every 3rd frame on Balanced to cut GPU lag ~66%!
       if (!this.isSoftwareGl && this.sunLight.castShadow) {
         this.sunLight.target.position.set(this.playerX - this.originX, this.playerY, this.playerZ - this.originZ);
         this.sunLight.position.set(
@@ -5929,6 +6019,12 @@ export class AlQadarifEngine {
           this.timeOfDay === 'day' ? 160 : 82,
           this.playerZ - this.originZ - 110,
         );
+        if (!this.renderer.shadowMap.autoUpdate) {
+          this._shadowTick = (this._shadowTick + 1) % 3;
+          if (this._shadowTick === 0) {
+            this.renderer.shadowMap.needsUpdate = true;
+          }
+        }
       }
 
       // Render through EffectComposer on Ultra GPU preset

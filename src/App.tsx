@@ -221,12 +221,12 @@ export default function App() {
   const headingDeg = Math.round((((-snap.yaw * 180) / Math.PI) % 360 + 360) % 360);
 
   return (
-    <div dir="rtl" className="relative h-screen w-screen overflow-hidden bg-[#14100c] text-[#f5efe6]">
+    <div dir="rtl" className="relative h-dvh w-dvw overflow-hidden bg-[#14100c] text-[#f5efe6] touch-none">
       {/* Isolated WebGL Canvas Container */}
       <div
         ref={mountRef}
         data-testid="game-canvas-mount"
-        className="fixed inset-0 z-0 h-full w-full"
+        className="fixed inset-0 z-0 h-full w-full touch-none"
         style={
           snap.tabletOpen && snap.droneCameraActive && snap.droneThermal
             ? { filter: 'grayscale(1) sepia(0.32) contrast(1.42) brightness(1.06)' }
