@@ -115,6 +115,8 @@ import { DestructionSystem } from './destructible';
 import { BuildingCollisionData, buildEnterableBuilding, DoorController, ElevatorController } from './buildings';
 import { buildWorldLifeSystem, WORLD_LIFE_LANDMARKS, type WorldLifeSystem } from './worldLife';
 import { buildArmoredCockpitSystem, type ArmoredCockpitSystem } from './vehicleCockpit';
+import { buildThatchedHutInstance, loadThatchedHutGlb } from './hutGlbModel';
+import { loadAmericanRoadGlb, loadDesertLandscapeGlb } from './roadAndDesertGlb';
 
 export type GameMode = 'title' | 'playing' | 'paused';
 export type TraversalMode = 'foot' | 'jet' | 'vehicle' | 'parachute';
@@ -793,9 +795,79 @@ export class AlQadarifEngine {
       for (const c of this.worldLife.colliders) {
         this.vehicleColliders.push(c);
       }
+      this.buildDesertThatchedHuts();
+      // Ready async GLB slots (no-op returning null while files are not uploaded yet — zero 404 errors)
+      void loadAmericanRoadGlb();
+      void loadDesertLandscapeGlb();
       this.collectVolumetricsAndSearchlights();
       this.applyTimeOfDay(this.timeOfDay);
     }
+  }
+
+  private buildDesertThatchedHuts(): void {
+    const bPos = WORLD_LIFE_LANDMARKS.bedouinCamp;
+    const oPos = WORLD_LIFE_LANDMARKS.oasis;
+    // Carefully placed on dry desert sand, well clear of asphalt highway and oasis water basin (radius 52m)
+    const placements: Array<{ id: string; x: number; z: number; scale: number; rotY: number }> = [
+      // Bedouin Camp village cluster (replaces legacy procedural tent canopy around rug & campfire)
+      { id: 'hut-bedouin-1', x: bPos.x - 5.8, z: bPos.z - 2.6, scale: 1.08, rotY: 0.45 },
+      { id: 'hut-bedouin-2', x: bPos.x + 5.6, z: bPos.z - 2.2, scale: 0.96, rotY: -0.62 },
+      { id: 'hut-bedouin-3', x: bPos.x - 1.2, z: bPos.z - 7.8, scale: 1.22, rotY: 0.12 },
+      { id: 'hut-bedouin-4', x: bPos.x + 11.4, z: bPos.z + 3.4, scale: 0.92, rotY: -1.15 },
+      // Oasis shoreline huts (strictly outside r=52m water basin on dry sand)
+      { id: 'hut-oasis-1', x: oPos.x + 62, z: oPos.z - 14, scale: 1.06, rotY: -1.4 },
+      { id: 'hut-oasis-2', x: oPos.x + 66, z: oPos.z + 4, scale: 0.94, rotY: -0.8 },
+      { id: 'hut-oasis-3', x: oPos.x - 58, z: oPos.z + 34, scale: 1.12, rotY: 0.95 },
+      // Desert highway roadside tukul stops
+      { id: 'hut-desert-w1', x: -2150, z: 96, scale: 1.15, rotY: 0.3 },
+      { id: 'hut-desert-w2', x: -2136, z: 109, scale: 0.95, rotY: -0.5 },
+      { id: 'hut-desert-c1', x: -1350, z: -92, scale: 1.1, rotY: 2.6 },
+      { id: 'hut-desert-e1', x: 1650, z: 108, scale: 1.18, rotY: -2.1 },
+    ];
+
+    loadThatchedHutGlb()
+      .then((asset) => {
+        if (this.disposed) return;
+        const hutGroup = new THREE.Group();
+        hutGroup.name = 'DesertThatchedHuts';
+        const castShadow = this.quality !== 'mobile';
+
+        for (const p of placements) {
+          const groundY = getGroundHeight(p.x, p.z);
+          const hut = buildThatchedHutInstance({
+            id: p.id,
+            asset,
+            worldX: p.x,
+            worldZ: p.z,
+            groundY,
+            scale: p.scale,
+            rotY: p.rotY,
+            sinkEmbed: 0.16,
+            castShadow,
+          });
+          hutGroup.add(hut.group);
+
+          // Tight solid collision box matching the hut's mud wall base so vehicles/players never clip inside
+          this.vehicleColliders.push({
+            minX: p.x - hut.radius,
+            maxX: p.x + hut.radius,
+            minZ: p.z - hut.radius,
+            maxZ: p.z + hut.radius,
+            height: hut.height,
+            kind: 'building',
+          });
+        }
+
+        this.worldGroup.add(hutGroup);
+
+        // Hide the old procedural fabric tent canopy once the real GLB hut village is placed
+        if (this.worldLife?.legacyBedouinTent) {
+          this.worldLife.legacyBedouinTent.visible = false;
+        }
+      })
+      .catch(() => {
+        // Keep legacyBedouinTent visible cleanly if GLB fails to load
+      });
   }
 
   private flushPendingChunks(): void {
@@ -1625,11 +1697,11 @@ export class AlQadarifEngine {
       for (let i = 0; i < uv.count; i++) {
         uv.setY(i, uv.getY(i) * (len / 28));
       }
-      // Guarantee strictly separated Y heights across crossing/branching roads (and stay well below HQ concrete pad y=0.17)
+      // Align road surface strictly flush with sampleDriveSurfaceHeight (0.08m) so tires never sink or float while keeping layered Z-fighting separation
       const isEW = Math.abs(dx) >= Math.abs(dz) * 1.4;
       const isNS = Math.abs(dz) >= Math.abs(dx) * 1.4;
-      const tierY = trimmed.isHighway ? 0.132 : isEW ? 0.114 : isNS ? 0.096 : 0.105;
-      const microY = (segIdx % 7) * 0.0018;
+      const tierY = trimmed.isHighway ? 0.080 : isEW ? 0.074 : isNS ? 0.068 : 0.071;
+      const microY = (segIdx % 7) * 0.0005;
       const mat = trimmed.isHighway ? roadMatHighway : isEW ? roadMatEW : isNS ? roadMatNS : roadMatDiag;
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set((fx + tx) / 2, tierY + microY, (fz + tz) / 2);
@@ -6799,7 +6871,15 @@ export class AlQadarifEngine {
       rr: { lx: 1.16, lz: 1.58 },
     };
     const pose = sampleFourWheelPose(v.worldX, v.worldZ, v.yaw, wp.fl, wp.fr, wp.rl, wp.rr);
-    v.worldY = pose.chassisY;
+    // Visible soft-sand wheel sink when slowing/getting stuck off-road; lifts back out smoothly on 4WD/acceleration
+    const softSandSink = !onAsphalt
+      ? p.isStuck
+        ? -0.11
+        : p.stuckTimer > 0.2
+          ? -0.065 * Math.min(1, p.stuckTimer / 1.15)
+          : 0
+      : 0;
+    v.worldY = pose.chassisY + softSandSink;
     v.mesh.position.set(v.worldX, v.worldY, v.worldZ);
     v.mesh.rotation.y = v.yaw;
 
@@ -6962,13 +7042,18 @@ export class AlQadarifEngine {
     const lz = safeWorldZ - this.originZ;
     const shake = this.trauma * this.trauma;
     const absSpeedMps = Number.isFinite(p.vForward) ? Math.abs(p.vForward) : 0;
-    // Kicking tire dust plume on high-speed desert/shoulder driving OR spinning wheels while stuck in sand!
-    if ((absSpeedMps > 9.5 && Math.random() < (onAsphalt ? 0.22 : 0.65)) || (p.isStuck && throttle > 0.15 && Math.random() < 0.75)) {
-      const dustAmt = p.isStuck ? 3 : 2;
+    // Kicking tire dust plume on desert sand (from moderate speed > 5.5 m/s), asphalt high speed (> 9.5 m/s), OR spinning wheels while stuck in sand!
+    const dustSpeedGate = onAsphalt ? 9.5 : 5.5;
+    const dustChance = onAsphalt ? 0.22 : this.quality === 'mobile' ? 0.45 : 0.72;
+    if ((absSpeedMps > dustSpeedGate && Math.random() < dustChance) || (p.isStuck && throttle > 0.15 && Math.random() < 0.78)) {
+      const dustAmt = this.quality === 'mobile' ? (p.isStuck ? 2 : 1) : (p.isStuck ? 3 : 2);
+      const dustColor = onAsphalt ? 0xc2b29b : 0xd2b48c;
+      const dustSpeed = p.isStuck ? 4.8 : Math.min(4.6, 2.2 + absSpeedMps * 0.14);
+      const dustLife = p.isStuck ? 0.78 : 0.56;
       this._tmpVec3B.set(rlWorldX - this.originX, safeWorldY + 0.25, rlWorldZ - this.originZ);
-      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, onAsphalt ? 0xc2b29b : 0xd2b48c, p.isStuck ? 4.8 : 3.8, p.isStuck ? 0.75 : 0.55);
+      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, dustColor, dustSpeed, dustLife);
       this._tmpVec3B.set(rrWorldX - this.originX, safeWorldY + 0.25, rrWorldZ - this.originZ);
-      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, onAsphalt ? 0xc2b29b : 0xd2b48c, p.isStuck ? 4.8 : 3.8, p.isStuck ? 0.75 : 0.55);
+      this.destruction.spawnParticles(this._tmpVec3B, dustAmt, dustColor, dustSpeed, dustLife);
     }
 
     // Realistic Exhaust Smoke trailing behind tailpipe (STRICTLY DISABLED on modern GXR / Land Cruiser VXR!)

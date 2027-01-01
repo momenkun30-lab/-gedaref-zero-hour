@@ -139,6 +139,7 @@ export interface WorldLifeSystem {
   oasisWaterMat: THREE.ShaderMaterial | null;
   flagMats: THREE.ShaderMaterial[];
   policeAlertLight: THREE.MeshStandardMaterial | null;
+  legacyBedouinTent?: THREE.Group;
   spawnPoints: {
     shepherdX: number;
     shepherdZ: number;
@@ -1404,7 +1405,11 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
   );
   tentShadow.rotation.x = -Math.PI / 2;
   tentShadow.position.set(0, 0.025, 0.4);
-  tentGroup.add(tentShadow);
+  // Wrap procedural tent canopy/walls/poles/ropes/stakes so real hut_with_thatched_pointed_roof.glb huts replace it seamlessly
+  const legacyBedouinTent = new THREE.Group();
+  legacyBedouinTent.name = 'legacyBedouinTent';
+  tentGroup.add(legacyBedouinTent);
+  legacyBedouinTent.add(tentShadow);
 
   // Peaked woven fabric canopy + sloped front awning extension
   const canopy = new THREE.Mesh(new THREE.ConeGeometry(8.2, 3.3, 4), tentFabric);
@@ -1413,25 +1418,25 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
   canopy.position.y = 3.25;
   canopy.castShadow = true;
   canopy.receiveShadow = true;
-  tentGroup.add(canopy);
+  legacyBedouinTent.add(canopy);
 
   const awning = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 3.4), tentFabric);
   awning.rotation.x = -Math.PI / 2 + 0.19;
   awning.position.set(0, 2.24, 4.9);
   awning.castShadow = true;
-  tentGroup.add(awning);
+  legacyBedouinTent.add(awning);
 
   const backWall = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 2.25), tentFabric);
   backWall.position.set(0, 1.12, -3.7);
   backWall.receiveShadow = true;
-  tentGroup.add(backWall);
+  legacyBedouinTent.add(backWall);
 
   for (const sx of [-5.55, 5.55]) {
     const sideWall = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 2.25), tentFabric);
     sideWall.rotation.y = Math.PI / 2;
     sideWall.position.set(sx, 1.12, 0.1);
     sideWall.receiveShadow = true;
-    tentGroup.add(sideWall);
+    legacyBedouinTent.add(sideWall);
   }
   for (const [px, pz, h] of [
     [-5.2, -3.55, 2.4], [5.2, -3.55, 2.4],
@@ -1442,7 +1447,7 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, h, 7), woodMat);
     pole.position.set(px, h * 0.5, pz);
     pole.castShadow = true;
-    tentGroup.add(pole);
+    legacyBedouinTent.add(pole);
   }
   // Angled guy ropes staked firmly into desert sand
   const ropeAnchors: Array<[number, number, number, number, number]> = [
@@ -1461,11 +1466,11 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
     const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, len, 4), ropeMat);
     rope.position.set((ax + gx) * 0.5, (ay + 0.08) * 0.5, (az + gz) * 0.5);
     rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx, dy, dz).normalize());
-    tentGroup.add(rope);
+    legacyBedouinTent.add(rope);
     const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.45, 5), woodMat);
     stake.position.set(gx, 0.18, gz);
     stake.rotation.z = gx < 0 ? 0.3 : -0.3;
-    tentGroup.add(stake);
+    legacyBedouinTent.add(stake);
   }
   // Woven traditional patterned Bedouin carpet rug
   const rug = new THREE.Mesh(
@@ -2682,6 +2687,7 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
     oasisWaterMat,
     flagMats,
     policeAlertLight,
+    legacyBedouinTent,
     spawnPoints: { shepherdX: sx, shepherdZ: sz },
     update,
     alertNearbyCitizens,
