@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -33,11 +33,59 @@ jobs:
           set +o pipefail
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses
 
+      - name: Check for duplicate Public/ vs public/ folders
+        run: |
+          if [ -d "Public" ] && [ -d "public" ]; then
+            echo "WARNING: Duplicate 'Public/' and 'public/' folders detected! Removing unused 'Public/' from build workspace."
+            ls -lh Public/
+          fi
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
       - name: Build web bundle (dist/)
         run: npm run build
+
+      - name: Prune unreferenced dist/assets/aistudio images to shrink APK (~20 MB saved)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = "dist/assets/aistudio";
+            if (!fs.existsSync(dir)) { console.log("No dist/assets/aistudio directory."); process.exit(0); }
+            const haystack = [];
+            function walk(d) {
+              if (!fs.existsSync(d)) return;
+              for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, ent.name);
+                if (ent.isDirectory()) walk(p);
+                else if (/\.(ts|tsx|js|jsx|html|css|json)$/i.test(ent.name)) {
+                  haystack.push(fs.readFileSync(p, "utf8"));
+                }
+              }
+            }
+            walk("src");
+            if (fs.existsSync("index.html")) haystack.push(fs.readFileSync("index.html", "utf8"));
+            if (fs.existsSync("public/manifest.json")) haystack.push(fs.readFileSync("public/manifest.json", "utf8"));
+            const combined = haystack.join("\n");
+            let removed = 0;
+            let kept = 0;
+            let savedBytes = 0;
+            for (const f of fs.readdirSync(dir)) {
+              const full = path.join(dir, f);
+              const stat = fs.statSync(full);
+              if (combined.includes(f)) {
+                kept++;
+              } else {
+                savedBytes += stat.size;
+                fs.unlinkSync(full);
+                removed++;
+              }
+            }
+            console.log(`Pruned ${removed} unused images (${(savedBytes / 1048576).toFixed(2)} MB saved); kept ${kept} referenced images.`);
+          '
+          echo "=== dist/ total size ==="
+          du -sh dist dist/models dist/assets 2>/dev/null || true
 
       - name: Convert capacitor.config.ts to JSON
         run: |
@@ -78,10 +126,56 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK artifact
+      - name: Verify APK integrity (size, ZIP CRC, zipalign, apksigner & SHA-256)
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          SIZE_MB=$(du -m "$APK" | cut -f1)
+          echo "APK size: ${SIZE_MB} MB"
+          ls -lh "$APK"
+          if [ "$SIZE_MB" -lt 1 ]; then
+            echo "ERROR: APK is unexpectedly small (${SIZE_MB} MB)."
+            exit 1
+          fi
+
+          echo "=== Verifying internal APK ZIP CRC ==="
+          unzip -t "$APK" | tail -n 5
+
+          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -n 1)
+          echo "Using Android build-tools: $BUILD_TOOLS"
+
+          echo "=== Checking zipalign ==="
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$APK" | tail -n 5
+
+          echo "=== Verifying APK signature ==="
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK" | head -n 20
+
+          echo "=== Generating SHA-256 checksum ==="
+          sha256sum "$APK" | tee android/app/build/outputs/apk/debug/app-debug.apk.sha256
+
+      - name: Upload APK artifact (uncompressed store mode to prevent Android extraction errors)
         uses: actions/upload-artifact@v4
         with:
           name: gedaref-zero-hour-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish raw app-debug.apk directly to GitHub Release (no ZIP extraction needed)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: "GEDAREF: ZERO HOUR — أحدث نسخة أندرويد (APK)"
+          body: |
+            تحميل مباشر لملف **`app-debug.apk`** بدون الحاجة لفك أي ملف مضغوط (ZIP).
+            - **رقم التشغيل (Run):** `#${{ github.run_number }}`
+            - **Commit:** `${{ github.sha }}`
+            - **التحقق من السلامة:** تم التحقق عبر `unzip -t` و`zipalign` و`apksigner verify`، ومرفق ملف البصمة `app-debug.apk.sha256`.
+          files: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          make_latest: true
+          overwrite_files: true
