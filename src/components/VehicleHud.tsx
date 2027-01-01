@@ -10,6 +10,7 @@ import {
   Power,
   Radio,
   Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { DriveMode, GearMode, GroundVehicleKind } from '../game/vehiclePhysics';
@@ -49,6 +50,8 @@ interface VehicleHudProps {
   onHorn: (active: boolean) => void;
   onToggleCamera: () => void;
   onToggleRadio?: () => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
   onPause?: () => void;
   onExit: () => void;
   hasMountedWeapon?: boolean;
@@ -92,6 +95,8 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
   onHorn,
   onToggleCamera,
   onToggleRadio,
+  muted = false,
+  onToggleMute,
   onPause,
   onExit,
   hasMountedWeapon = false,
@@ -297,13 +302,26 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
         </div>
       </div>
 
-      {/* TOP-RIGHT: Compact Row of Pause (||), Camera, Radio, and Dedicated Exit ("نزول") — zero overlap on 844x390! */}
-      <div className="pointer-events-auto fixed right-3 top-2.5 flex items-center gap-2 sm:right-5 sm:top-3.5">
+      {/* TOP-RIGHT: Compact Row of Mute, Radio, Camera, and Pause (||) — zero overlap on 844x390! */}
+      <div className="pointer-events-auto fixed right-3 top-2.5 flex items-center gap-1.5 sm:right-5 sm:top-3.5 sm:gap-2">
+        {onToggleMute && (
+          <button
+            type="button"
+            data-testid="vehicle-mute-btn"
+            aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+            onClick={onToggleMute}
+            className={`${CIRCLE_BTN} h-9 w-9 sm:h-11 sm:w-11 ${
+              muted ? 'border-rose-400 bg-rose-950/75 text-rose-200' : ''
+            }`}
+          >
+            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+        )}
         <button
           type="button"
           aria-label="الراديو"
           onClick={onToggleRadio}
-          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11 ${
+          className={`${CIRCLE_BTN} h-9 w-9 sm:h-11 sm:w-11 ${
             radioPlaying ? 'border-[#38bdf8] bg-[#0c4a6e]/70 text-[#e0f2fe]' : ''
           }`}
         >
@@ -314,7 +332,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           data-testid="toggle-cockpit-btn"
           aria-label="تبديل الكاميرا"
           onClick={onToggleCamera}
-          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11 ${
+          className={`${CIRCLE_BTN} h-9 w-9 sm:h-11 sm:w-11 ${
             !thirdPerson ? 'border-amber-300 bg-amber-900/55 text-amber-200' : ''
           }`}
         >
@@ -324,7 +342,7 @@ export const VehicleHud: React.FC<VehicleHudProps> = ({
           type="button"
           aria-label="إيقاف مؤقت"
           onClick={onPause}
-          className={`${CIRCLE_BTN} h-10 w-10 sm:h-11 sm:w-11`}
+          className={`${CIRCLE_BTN} h-9 w-9 sm:h-11 sm:w-11`}
         >
           <Pause className="h-4 w-4 sm:h-5 sm:w-5" />
         </button>

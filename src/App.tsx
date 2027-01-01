@@ -701,6 +701,8 @@ export default function App() {
               onHorn={(h) => engineRef.current?.setVehicleHorn(h)}
               onToggleCamera={() => engineRef.current?.togglePerspective()}
               onToggleRadio={() => engineRef.current?.toggleRadio()}
+              muted={snap.muted}
+              onToggleMute={() => engineRef.current?.toggleMute()}
               onPause={() => engineRef.current?.togglePause()}
               onExit={() => engineRef.current?.triggerInteract()}
               hasMountedWeapon={snap.hasMountedWeapon}

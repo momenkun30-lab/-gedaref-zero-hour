@@ -7023,6 +7023,7 @@ export class AlQadarifEngine {
       v.kind === 'bike',
       v.rig?.soundProfile ?? fallbackProfile,
       p.gearMode === 'N',
+      p.autoGear,
     );
 
     this.playerX = v.worldX;

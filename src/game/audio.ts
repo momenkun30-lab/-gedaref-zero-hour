@@ -14,6 +14,7 @@ import {
   loadAudioVolumes,
   saveAudioVolumes,
 } from './controlsLayout';
+import { computeSurfaceTireParams, GearShiftDetector } from './vehicleAudioUtils';
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -76,6 +77,7 @@ export class SoundEngine {
   private volumes: AudioVolumes = loadAudioVolumes();
   private prevNeutralThrottle = 0;
   private lastCrackleMs = 0;
+  private gearShift = new GearShiftDetector();
 
   unlock(): void {
     if (this.ctx) {
@@ -527,6 +529,7 @@ export class SoundEngine {
     isBike = false,
     soundProfile?: 'varta' | 'mrap' | 'zaaz' | 'landcruiser' | 'pickup' | 'truck' | 'tank' | 'bike',
     isNeutral = false,
+    gearNumber?: number,
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -537,6 +540,7 @@ export class SoundEngine {
       if (this.tireGain) this.tireGain.gain.setTargetAtTime(0, now, 0.05);
       if (this.gravelGain) this.gravelGain.gain.setTargetAtTime(0, now, 0.06);
       if (this.brakeGain) this.brakeGain.gain.setTargetAtTime(0, now, 0.05);
+      this.gearShift.reset(1);
       this.setHorn(false);
       return;
     }
@@ -701,6 +705,12 @@ export class SoundEngine {
       lfoBase = 6.2; lfoSpan = 17.5; lfoDepthBase = 96; lfoDepthThrottle = 148;
       filterBase = 162; filterRpm = 395; filterThrottle = 350; volBase = 0.145;
       hasTurbo = true; turboStartHz = 590; turboSpanHz = 1680; turboMax = 0.058;
+    } else if (prof === 'pickup') {
+      // Rugged Land Cruiser 79 4.5L diesel V8 technical: deep growl + mild turbo whistle + load grit
+      baseHz = 41; freqSpan = 112; ratioB = 0.5; ratioC = 1.33;
+      lfoBase = 8.4; lfoSpan = 21; lfoDepthBase = 76; lfoDepthThrottle = 128;
+      filterBase = 210; filterRpm = 490; filterThrottle = 440; volBase = 0.125;
+      hasTurbo = true; turboStartHz = 720; turboSpanHz = 1850; turboMax = 0.048;
     } else if (prof === 'truck') {
       baseHz = 34; freqSpan = 82; ratioB = 0.5; ratioC = 1.25;
       lfoBase = 6.8; lfoSpan = 18; lfoDepthBase = 82; lfoDepthThrottle = 128;
@@ -708,8 +718,26 @@ export class SoundEngine {
       hasTurbo = true; turboStartHz = 640; turboSpanHz = 1580; turboMax = 0.05;
     }
 
-    const revBoost = isNeutral ? 1 + throttle01 * 0.42 : 1;
-    const targetHz = (baseHz + rpm01 * freqSpan) * (isNeutral ? 1.0 + throttle01 * 0.14 : 1.0);
+    const shift = this.gearShift.update(gearNumber, isNeutral, performance.now(), throttle01);
+    if (shift.direction && !this.muted && this.noiseBuffer && this.vehicleBus) {
+      // Crisp diesel shift transition: brief mechanical clunk + subtle turbo flutter burst
+      const sSrc = this.ctx.createBufferSource();
+      sSrc.buffer = this.noiseBuffer;
+      const sFilt = this.ctx.createBiquadFilter();
+      sFilt.type = 'bandpass';
+      sFilt.frequency.setValueAtTime(shift.direction === 'up' ? (hasTurbo ? 1650 : 520) : 340, now);
+      sFilt.Q.value = shift.direction === 'up' ? 2.1 : 1.4;
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(shift.direction === 'up' ? 0.11 : 0.08, now);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      sSrc.connect(sFilt);
+      sFilt.connect(sGain);
+      sGain.connect(this.vehicleBus);
+      sSrc.start(now, Math.random() * 0.5, 0.12);
+    }
+
+    const revBoost = (isNeutral ? 1 + throttle01 * 0.42 : 1) * shift.surgeBoost;
+    const targetHz = (baseHz + rpm01 * freqSpan) * (isNeutral ? 1.0 + throttle01 * 0.14 : 1.0) * shift.pitchDipMultiplier;
     this.vehOscA.frequency.setTargetAtTime(targetHz, now, isNeutral ? 0.024 : 0.035);
     this.vehOscB.frequency.setTargetAtTime(targetHz * ratioB, now, isNeutral ? 0.024 : 0.035);
     this.vehOscC.frequency.setTargetAtTime(targetHz * ratioC, now, isNeutral ? 0.026 : 0.04);
@@ -717,12 +745,12 @@ export class SoundEngine {
     this.vehLfoGain?.gain.setTargetAtTime((lfoDepthBase + throttle01 * lfoDepthThrottle) * revBoost, now, 0.035);
 
     this.vehFilter.frequency.setTargetAtTime(
-      (filterBase + rpm01 * filterRpm + throttle01 * filterThrottle) * (isNeutral ? 1.38 : 1.0),
+      (filterBase + rpm01 * filterRpm + throttle01 * filterThrottle) * (isNeutral ? 1.38 : 1.0) * shift.pitchDipMultiplier,
       now,
       0.035,
     );
     const engineVol = this.muted ? 0 : (volBase + rpm01 * 0.105 + throttle01 * 0.125) * revBoost;
-    this.vehEngineGain.gain.setTargetAtTime(Math.min(0.42, engineVol), now, 0.04);
+    this.vehEngineGain.gain.setTargetAtTime(Math.min(0.44, engineVol), now, 0.04);
 
     if (this.vehTurboOsc && this.vehTurboGain) {
       this.vehTurboOsc.frequency.setTargetAtTime(turboStartHz + rpm01 * turboSpanHz + throttle01 * 480, now, 0.07);
@@ -754,23 +782,26 @@ export class SoundEngine {
     }
     this.prevNeutralThrottle = isNeutral ? throttle01 : 0;
 
+    const surfAudio = computeSurfaceTireParams(
+      offRoad,
+      absSpd,
+      slip01,
+      braking,
+      isDiesel || prof === 'pickup' || prof === 'varta' || prof === 'mrap' || prof === 'truck' || prof === 'tank',
+    );
     if (this.tireGain && this.tireFilter) {
-      const screech = !offRoad ? slip01 : slip01 * 0.3;
-      this.tireFilter.frequency.setTargetAtTime(1420 + Math.min(900, absSpd * 30), now, 0.04);
-      this.tireGain.gain.setTargetAtTime(this.muted ? 0 : screech * 0.19, now, 0.04);
+      this.tireFilter.frequency.setTargetAtTime(surfAudio.screechFreqHz, now, 0.04);
+      this.tireGain.gain.setTargetAtTime(this.muted ? 0 : surfAudio.screechGain, now, 0.04);
     }
 
     if (this.gravelGain && this.gravelFilter) {
-      const spd01 = Math.min(1, absSpd / 22);
-      const crunch = offRoad ? spd01 * 0.19 : spd01 * 0.05;
-      this.gravelFilter.frequency.setTargetAtTime(offRoad ? 440 + spd01 * 460 : 300 + spd01 * 260, now, 0.05);
-      this.gravelGain.gain.setTargetAtTime(this.muted ? 0 : crunch, now, 0.06);
+      this.gravelFilter.frequency.setTargetAtTime(surfAudio.rollingFreqHz, now, 0.05);
+      this.gravelGain.gain.setTargetAtTime(this.muted ? 0 : surfAudio.rollingGain, now, 0.06);
     }
 
     if (this.brakeGain && this.brakeFilter) {
-      const brakeActive = braking && absSpd > 1.8 && !this.muted;
-      this.brakeFilter.frequency.setTargetAtTime(isDiesel ? 1950 : 2450, now, 0.04);
-      this.brakeGain.gain.setTargetAtTime(brakeActive ? Math.min(0.14, absSpd * 0.008) : 0, now, 0.045);
+      this.brakeFilter.frequency.setTargetAtTime(surfAudio.brakeFreqHz, now, 0.04);
+      this.brakeGain.gain.setTargetAtTime(this.muted ? 0 : surfAudio.brakeGain, now, 0.045);
     }
   }
 
