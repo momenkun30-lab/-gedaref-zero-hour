@@ -4,7 +4,15 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import type { ProceduralTexturePack } from './textures';
 import { createContactShadow } from './models';
 import type { SoldierAnimState, SoldierRig } from './soldierModel';
-import { applyRootSpaceBoneRotation, computeMixerBlendWeight } from './boneRigUtils';
+import { applyRootSpaceBoneRotation } from './boneRigUtils';
+import {
+  aimBoneTowardCharacterDir,
+  findPrimaryChildBone,
+  loadAllCharacterAnimationsForTarget,
+  normalizeBoneKey,
+  retargetMixamoClipToSkeleton,
+  selectLocomotionTrigger,
+} from './characterAnimations';
 
 const MODEL_URL = './models/german_ksk_operator_-_rigged.glb';
 
@@ -44,8 +52,6 @@ function extractFpMaterials(scene: THREE.Group): KskFirstPersonMaterials | null 
   const srcGlove = found.limb ?? found.body;
   if (!srcSleeve || !srcGlove) return null;
 
-  // Clone material instances so first-person arms keep the EXACT uploaded textures/colors/roughness
-  // while allowing independent shadow/side settings without mutating the 3rd-person character meshes.
   const sleeve = srcSleeve.clone();
   sleeve.side = THREE.DoubleSide;
   sleeve.roughness = Math.min(0.88, Math.max(0.52, srcSleeve.roughness || 0.78));
@@ -54,7 +60,6 @@ function extractFpMaterials(scene: THREE.Group): KskFirstPersonMaterials | null 
 
   const glove = srcGlove.clone();
   glove.side = THREE.DoubleSide;
-  // Slightly darker tactical palm/glove read while strictly inheriting the real GLB baseColorTexture
   if (glove.color) glove.color.multiplyScalar(0.84);
   glove.roughness = Math.min(0.86, Math.max(0.48, srcGlove.roughness || 0.72));
   glove.metalness = Math.max(0.08, srcGlove.metalness ?? 0.08);
@@ -72,7 +77,6 @@ function loadKskGltf(): Promise<GLTF> {
         MODEL_URL,
         (gltf) => {
           cachedGltf = gltf;
-          // Extract & broadcast exact uploaded KSK sleeve/glove PBR materials to first-person hands
           if (!cachedFpMats) {
             cachedFpMats = extractFpMaterials(gltf.scene);
             if (cachedFpMats) {
@@ -103,11 +107,9 @@ function loadKskGltf(): Promise<GLTF> {
   return loadPromise;
 }
 
-// Eagerly begin streaming the commander GLB as soon as the module loads in the browser
 if (typeof window !== 'undefined') {
-  void loadKskGltf().catch(() => {
-    // Retried safely when buildKskOperatorRig runs
-  });
+  void loadKskGltf().catch(() => {});
+  void loadAllCharacterAnimationsForTarget('commander').catch(() => {});
 }
 
 export function getKskFirstPersonMaterials(): KskFirstPersonMaterials | null {
@@ -133,8 +135,10 @@ interface BoneMap {
   head: THREE.Object3D | null;
   leftArm: THREE.Object3D | null;
   leftForeArm: THREE.Object3D | null;
+  leftHand: THREE.Object3D | null;
   rightArm: THREE.Object3D | null;
   rightForeArm: THREE.Object3D | null;
+  rightHand: THREE.Object3D | null;
   leftUpLeg: THREE.Object3D | null;
   leftLeg: THREE.Object3D | null;
   leftFoot: THREE.Object3D | null;
@@ -143,21 +147,22 @@ interface BoneMap {
   rightFoot: THREE.Object3D | null;
 }
 
+type LocomotionKey = 'idle' | 'walk' | 'walk_armed' | 'run';
+
 const _rootWorldQ = new THREE.Quaternion();
 
 /**
  * Loads the German KSK Operator rigged GLB (`public/models/german_ksk_operator_-_rigged.glb`)
  * as the main player commander character ("قائد").
- * - Preserves the exact uploaded geometry, armor, helmet, clothing, and PBR textures (ZERO boxy replacement!)
- * - Plays the embedded Mixamo AnimationClip via THREE.AnimationMixer when present
- * - Layers anatomical root-space bone motion (walk/run stride, knee flexion, crouch, jump, ADS aim, recoil)
- * - Grounded strictly flush at y = 0 with a contact shadow.
+ * - Plays the REAL uploaded Mixamo FBX clips (`Standard Run.fbx`, `Walking Left Turn.fbx`, `Walking.fbx`)
+ *   retargeted onto KSK's `mixamorig:*_01.._065` skeleton with smooth cross-fades!
+ * - Eliminates T-pose completely when idle (relaxed arms unarmed, natural gun hold armed).
+ * - Strips ALL FBX `.position`/`.scale` tracks and clamps hip Y so boots stay strictly flush on y = 0.
  */
 export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig {
   const root = new THREE.Group();
   root.name = 'GermanKSKOperator_Commander';
 
-  // Interface-compatibility nodes
   const pelvis = new THREE.Group();
   const spine = new THREE.Group();
   const chest = new THREE.Group();
@@ -194,8 +199,10 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
     head: null,
     leftArm: null,
     leftForeArm: null,
+    leftHand: null,
     rightArm: null,
     rightForeArm: null,
+    rightHand: null,
     leftUpLeg: null,
     leftLeg: null,
     leftFoot: null,
@@ -204,22 +211,65 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
     rightFoot: null,
   };
   const restQuats = new WeakMap<THREE.Object3D, THREE.Quaternion>();
+  const bonesByCanonical = new Map<string, THREE.Object3D>();
+  const actions = new Map<LocomotionKey, THREE.AnimationAction>();
+  let activeKey: LocomotionKey = 'idle';
   let hipsRestY = 0;
   let hipsUnitToMeters = 1;
   const modelHeadMeshes: THREE.Object3D[] = [];
   let mixer: THREE.AnimationMixer | null = null;
-  let baseAction: THREE.AnimationAction | null = null;
   let wrapRef: THREE.Group | null = null;
+  let modelRootRef: THREE.Group | null = null;
   let lastElapsed = -1;
   let loaded = false;
   let disposed = false;
+
+  const setActiveClip = (next: LocomotionKey, fadeSec = 0.16) => {
+    if (next === activeKey) return;
+    const prevAction = actions.get(activeKey);
+    const nextAction = actions.get(next);
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.fadeOut(fadeSec);
+    }
+    if (nextAction) {
+      nextAction.reset();
+      nextAction.setEffectiveWeight(1.0);
+      nextAction.fadeIn(fadeSec);
+      nextAction.play();
+    }
+    activeKey = next;
+  };
+
+  const resetPoseToRest = () => {
+    const list: Array<THREE.Object3D | null> = [
+      bones.hips,
+      bones.spine,
+      bones.chest,
+      bones.neck,
+      bones.head,
+      bones.leftArm,
+      bones.leftForeArm,
+      bones.rightArm,
+      bones.rightForeArm,
+      bones.leftUpLeg,
+      bones.leftLeg,
+      bones.leftFoot,
+      bones.rightUpLeg,
+      bones.rightLeg,
+      bones.rightFoot,
+    ];
+    for (const b of list) {
+      if (!b) continue;
+      const rq = restQuats.get(b);
+      if (rq) b.quaternion.copy(rq);
+    }
+  };
 
   const initFromGltf = (gltf: GLTF) => {
     if (disposed) return;
     const modelRoot = cloneSkinned(gltf.scene) as THREE.Group;
     modelRoot.name = 'KSK_GLB_Root';
 
-    // Align character front to -Z (player forward camera direction)
     const wrap = new THREE.Group();
     wrap.rotation.y = Math.PI;
     wrap.add(modelRoot);
@@ -233,7 +283,6 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
     wrap.scale.setScalar(scale);
     wrap.updateMatrixWorld(true);
 
-    // Seat boots strictly flush on y = 0
     const scaledBox = new THREE.Box3().setFromObject(wrap);
     if (Number.isFinite(scaledBox.min.y)) {
       wrap.position.y -= scaledBox.min.y;
@@ -249,28 +298,34 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
         }
       }
       const n = obj.name || '';
+      const canon = normalizeBoneKey(n);
+      if (canon && (obj instanceof THREE.Bone || n.includes('mixamorig:'))) {
+        if (!bonesByCanonical.has(canon)) bonesByCanonical.set(canon, obj);
+      }
       const capture = (k: keyof BoneMap) => {
         bones[k] = obj;
         restQuats.set(obj, obj.quaternion.clone());
       };
-      if (n.includes('mixamorig:Hips')) {
+      if (canon === 'hips') {
         capture('hips');
         hipsRestY = obj.position.y;
         hipsUnitToMeters = scale;
-      } else if (n.includes('mixamorig:Spine1')) capture('chest');
-      else if (n.includes('mixamorig:Spine_')) capture('spine');
-      else if (n.includes('mixamorig:Neck')) capture('neck');
-      else if (n.includes('mixamorig:Head_')) capture('head');
-      else if (n.includes('mixamorig:LeftArm')) capture('leftArm');
-      else if (n.includes('mixamorig:LeftForeArm')) capture('leftForeArm');
-      else if (n.includes('mixamorig:RightArm')) capture('rightArm');
-      else if (n.includes('mixamorig:RightForeArm')) capture('rightForeArm');
-      else if (n.includes('mixamorig:LeftUpLeg')) capture('leftUpLeg');
-      else if (n.includes('mixamorig:LeftLeg')) capture('leftLeg');
-      else if (n.includes('mixamorig:LeftFoot')) capture('leftFoot');
-      else if (n.includes('mixamorig:RightUpLeg')) capture('rightUpLeg');
-      else if (n.includes('mixamorig:RightLeg')) capture('rightLeg');
-      else if (n.includes('mixamorig:RightFoot')) capture('rightFoot');
+      } else if (canon === 'spine1') capture('chest');
+      else if (canon === 'spine') capture('spine');
+      else if (canon === 'neck') capture('neck');
+      else if (canon === 'head') capture('head');
+      else if (canon === 'leftarm') capture('leftArm');
+      else if (canon === 'leftforearm') capture('leftForeArm');
+      else if (canon === 'lefthand') capture('leftHand');
+      else if (canon === 'rightarm') capture('rightArm');
+      else if (canon === 'rightforearm') capture('rightForeArm');
+      else if (canon === 'righthand') capture('rightHand');
+      else if (canon === 'leftupleg') capture('leftUpLeg');
+      else if (canon === 'leftleg') capture('leftLeg');
+      else if (canon === 'leftfoot') capture('leftFoot');
+      else if (canon === 'rightupleg') capture('rightUpLeg');
+      else if (canon === 'rightleg') capture('rightLeg');
+      else if (canon === 'rightfoot') capture('rightFoot');
     });
 
     if (bones.hips) {
@@ -279,21 +334,30 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
       hipsUnitToMeters = ws.y > 1e-6 ? 1 / ws.y : 1;
     }
 
-    // Play embedded Mixamo animation clip smoothly if present!
-    if (gltf.animations && gltf.animations.length > 0) {
-      mixer = new THREE.AnimationMixer(modelRoot);
-      const clip = gltf.animations[0];
-      baseAction = mixer.clipAction(clip);
-      baseAction.setLoop(THREE.LoopRepeat, Infinity);
-      baseAction.setEffectiveWeight(0.65);
-      baseAction.setEffectiveTimeScale(0.75);
-      baseAction.play();
-      mixer.update(0.016);
-    }
+    mixer = new THREE.AnimationMixer(modelRoot);
 
     wrapRef = wrap;
+    modelRootRef = modelRoot;
     root.add(wrap);
     loaded = true;
+
+    void loadAllCharacterAnimationsForTarget('commander').then((assets) => {
+      if (disposed || !mixer) return;
+      for (const asset of assets) {
+        const trigger = asset.entry.trigger;
+        if (trigger !== 'walk' && trigger !== 'walk_armed' && trigger !== 'run') continue;
+        const retargeted = retargetMixamoClipToSkeleton(asset.clip, bonesByCanonical, {
+          stripHipsYaw: asset.entry.stripHipsYaw !== false,
+        });
+        if (retargeted.tracks.length === 0) continue;
+        const act = mixer.clipAction(retargeted);
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        act.clampWhenFinished = false;
+        act.enabled = true;
+        act.setEffectiveWeight(0);
+        actions.set(trigger, act);
+      }
+    });
   };
 
   if (cachedGltf) {
@@ -307,7 +371,7 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
   }
 
   const animateCustom = (a: SoldierAnimState) => {
-    if (!loaded || !wrapRef) return;
+    if (!loaded || !wrapRef || !modelRootRef) return;
 
     const dt = lastElapsed < 0 ? 0.016 : Math.min(0.05, Math.max(0, a.elapsedSec - lastElapsed));
     lastElapsed = a.elapsedSec;
@@ -321,143 +385,127 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
     const phase = a.elapsedSec * phaseRate;
     const breathe = Math.sin(a.elapsedSec * 2.1);
     const sway = Math.sin(a.elapsedSec * 1.15);
+    const armed = a.weaponId !== 'fists';
 
-    // 1. Advance embedded Mixamo skeletal clip smoothly with clamped dt
-    const useMixer = mixer !== null && baseAction !== null;
-    if (useMixer && mixer && baseAction) {
-      baseAction.setEffectiveWeight(computeMixerBlendWeight(a.speedMps, a.maxRunSpeed, a.crouching));
-      baseAction.setEffectiveTimeScale(0.55 + move01 * 0.85);
+    const desired = selectLocomotionTrigger({
+      speedMps: a.speedMps,
+      maxRunSpeed: a.maxRunSpeed,
+      weaponId: a.weaponId,
+      sprinting: a.sprinting,
+      crouching: a.crouching,
+    });
+    const desiredAction = desired !== 'idle' ? actions.get(desired) : undefined;
+    const usingRealClip = Boolean(desiredAction);
+
+    setActiveClip(desiredAction ? desired : 'idle', 0.16);
+
+    if (mixer) {
+      if (desiredAction) {
+        const speedScale =
+          desired === 'run'
+            ? 0.92 + move01 * 0.48
+            : desired === 'walk_armed' && a.sprinting
+              ? 1.55
+              : a.crouching
+                ? 0.72
+                : 0.78 + move01 * 0.55;
+        desiredAction.setEffectiveTimeScale(speedScale);
+      }
       mixer.update(dt);
     }
 
-    // Grab character facing orientation for exact anatomical root-space bone rotation
-    wrapRef.updateMatrixWorld(false);
-    wrapRef.getWorldQuaternion(_rootWorldQ);
+    if (!usingRealClip) {
+      resetPoseToRest();
+    }
 
-    // 2. Grounded hip bob & crouch drop (never lifts boots off sand when idle!)
     if (bones.hips) {
       const bobMeters =
         move01 > 0.05 && a.grounded
-          ? Math.abs(Math.sin(phase)) * (a.crouching ? 0.018 : 0.042) * move01
-          : Math.max(0, breathe) * 0.006;
-      const crouchDrop = a.crouching ? -0.22 : 0;
+          ? Math.abs(Math.sin(phase)) * (a.crouching ? 0.015 : 0.032) * move01
+          : Math.max(0, breathe) * 0.004;
+      const crouchDrop = a.crouching ? -0.2 : 0;
       bones.hips.position.y = hipsRestY + (bobMeters + crouchDrop) * hipsUnitToMeters;
     }
 
-    // 3. Torso breathing, weight shift, posture lean, aim pitch & recoil
+    wrapRef.updateMatrixWorld(false);
+    wrapRef.getWorldQuaternion(_rootWorldQ);
+
     applyRootSpaceBoneRotation(
       bones.spine,
       restQuats.get(bones.spine ?? root),
       _rootWorldQ,
-      (a.crouching ? 0.2 : move01 * 0.085) + a.pitchRad * 0.16,
-      sway * 0.025 * (1 - move01),
-      Math.sin(phase * 0.5) * 0.028 * move01 + sway * 0.014 * (1 - move01),
-      useMixer,
+      (a.crouching ? 0.18 : armed && a.sprinting && move01 > 0.1 ? 0.12 : move01 * 0.05) + a.pitchRad * 0.14,
+      sway * 0.02 * (1 - move01),
+      0,
+      usingRealClip,
     );
     applyRootSpaceBoneRotation(
       bones.chest,
       restQuats.get(bones.chest ?? root),
       _rootWorldQ,
-      breathe * 0.018 + a.pitchRad * 0.2 - a.recoil01 * 0.06,
-      Math.sin(phase) * 0.055 * move01,
-      0,
-      useMixer,
-    );
-    applyRootSpaceBoneRotation(
-      bones.neck,
-      restQuats.get(bones.neck ?? root),
-      _rootWorldQ,
-      a.pitchRad * 0.14 - breathe * 0.012,
+      breathe * 0.015 + a.pitchRad * 0.16 - a.recoil01 * 0.05,
       0,
       0,
-      useMixer,
+      usingRealClip,
     );
     applyRootSpaceBoneRotation(
       bones.head,
       restQuats.get(bones.head ?? root),
       _rootWorldQ,
       a.pitchRad * 0.16,
-      Math.sin(a.elapsedSec * 0.72) * 0.05 * (1 - move01),
+      Math.sin(a.elapsedSec * 0.72) * 0.045 * (1 - move01),
       0,
-      useMixer,
+      usingRealClip,
     );
 
-    // 4. Anatomical leg stride / crouch / jump (true forward-back +X swing & backward knee flexion!)
-    if (!a.grounded) {
-      applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -0.46, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, 0.72, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, 0.22, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, 0.45, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftFoot, restQuats.get(bones.leftFoot ?? root), _rootWorldQ, -0.18, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightFoot, restQuats.get(bones.rightFoot ?? root), _rootWorldQ, -0.18, 0, 0, useMixer);
-    } else if (a.crouching) {
-      const swing = Math.sin(phase) * 0.34 * move01;
-      applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -0.52 + swing, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, 0.88 + Math.max(0, -swing) * 0.25, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, -0.52 - swing, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, 0.88 + Math.max(0, swing) * 0.25, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftFoot, restQuats.get(bones.leftFoot ?? root), _rootWorldQ, -0.32, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightFoot, restQuats.get(bones.rightFoot ?? root), _rootWorldQ, -0.32, 0, 0, useMixer);
-    } else if (move01 > 0.04) {
-      const swing = Math.sin(phase) * 0.52 * move01;
-      const leftKnee = Math.max(0, Math.sin(phase + 0.55)) * 0.65 * move01;
-      const rightKnee = Math.max(0, -Math.sin(phase + 0.55)) * 0.65 * move01;
-      applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -swing, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, swing, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, leftKnee, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, rightKnee, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.leftFoot, restQuats.get(bones.leftFoot ?? root), _rootWorldQ, swing * 0.22, 0, 0, useMixer);
-      applyRootSpaceBoneRotation(bones.rightFoot, restQuats.get(bones.rightFoot ?? root), _rootWorldQ, -swing * 0.22, 0, 0, useMixer);
-    } else if (!useMixer) {
-      applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, 0, 0, 0, false);
-      applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, 0, 0, 0, false);
-      applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, 0, 0, 0, false);
-      applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, 0, 0, 0, false);
-      applyRootSpaceBoneRotation(bones.leftFoot, restQuats.get(bones.leftFoot ?? root), _rootWorldQ, 0, 0, 0, false);
-      applyRootSpaceBoneRotation(bones.rightFoot, restQuats.get(bones.rightFoot ?? root), _rootWorldQ, 0, 0, 0, false);
-    }
+    const lElbow = bones.leftForeArm ?? findPrimaryChildBone(bones.leftArm);
+    const lWrist = bones.leftHand ?? findPrimaryChildBone(bones.leftForeArm);
+    const rElbow = bones.rightForeArm ?? findPrimaryChildBone(bones.rightArm);
+    const rWrist = bones.rightHand ?? findPrimaryChildBone(bones.rightForeArm);
 
-    // 5. Arms: natural tactical carriage + counter-swing + ADS aim lift + recoil
-    const armSwing = Math.sin(phase) * 0.34 * move01;
-    const adsLift = a.ads ? -0.34 : 0;
-    const recoil = a.recoil01 * 0.14;
-    if (move01 > 0.04 || a.ads || a.recoil01 > 0.01 || !useMixer) {
-      applyRootSpaceBoneRotation(
-        bones.leftArm,
-        restQuats.get(bones.leftArm ?? root),
-        _rootWorldQ,
-        armSwing * 0.65 + adsLift * 0.35 + (a.weaponId === 'rifle' ? -0.25 : 0),
-        0,
-        0.1,
-        useMixer,
-      );
-      applyRootSpaceBoneRotation(
-        bones.leftForeArm,
-        restQuats.get(bones.leftForeArm ?? root),
-        _rootWorldQ,
-        -0.35 - Math.max(0, -armSwing) * 0.22,
-        0,
-        0,
-        useMixer,
-      );
-      applyRootSpaceBoneRotation(
-        bones.rightArm,
-        restQuats.get(bones.rightArm ?? root),
-        _rootWorldQ,
-        -armSwing * 0.65 + adsLift - recoil + (a.weaponId !== 'fists' ? -0.28 : 0),
-        0,
-        -0.1,
-        useMixer,
-      );
-      applyRootSpaceBoneRotation(
-        bones.rightForeArm,
-        restQuats.get(bones.rightForeArm ?? root),
-        _rootWorldQ,
-        -0.42 - Math.max(0, armSwing) * 0.22,
-        0,
-        0,
-        useMixer,
-      );
+    if (!usingRealClip) {
+      if (!a.grounded) {
+        applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -0.42, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, 0.65, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, 0.2, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, 0.42, 0, 0, false);
+      } else if (move01 > 0.05) {
+        const swing = Math.sin(phase) * 0.5 * move01;
+        const leftKnee = Math.max(0, Math.sin(phase + 0.52)) * 0.62 * move01;
+        const rightKnee = Math.max(0, -Math.sin(phase + 0.52)) * 0.62 * move01;
+        applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -swing, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, swing, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, leftKnee, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, rightKnee, 0, 0, false);
+      } else if (a.crouching) {
+        applyRootSpaceBoneRotation(bones.leftUpLeg, restQuats.get(bones.leftUpLeg ?? root), _rootWorldQ, -0.48, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.leftLeg, restQuats.get(bones.leftLeg ?? root), _rootWorldQ, 0.82, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightUpLeg, restQuats.get(bones.rightUpLeg ?? root), _rootWorldQ, -0.48, 0, 0, false);
+        applyRootSpaceBoneRotation(bones.rightLeg, restQuats.get(bones.rightLeg ?? root), _rootWorldQ, 0.82, 0, 0, false);
+      }
+
+      if (armed) {
+        const lift = a.ads ? 0.36 : 0;
+        const kick = a.recoil01 * 0.14;
+        aimBoneTowardCharacterDir(bones.rightArm, rElbow, modelRootRef, -0.18, -0.78 + lift * 0.35 + kick, 0.62, 1.0);
+        aimBoneTowardCharacterDir(bones.rightForeArm, rWrist, modelRootRef, 0.14, -0.14 + lift + kick, 0.98, 1.0);
+        aimBoneTowardCharacterDir(bones.leftArm, lElbow, modelRootRef, 0.22, -0.68 + lift * 0.3, 0.7, 1.0);
+        aimBoneTowardCharacterDir(bones.leftForeArm, lWrist, modelRootRef, -0.48, -0.06 + lift, 0.87, 1.0);
+      } else {
+        const armSwing = move01 > 0.05 ? Math.sin(phase) * 0.35 * move01 : 0;
+        aimBoneTowardCharacterDir(bones.leftArm, lElbow, modelRootRef, 0.16, -0.98, 0.05 + armSwing, 1.0);
+        aimBoneTowardCharacterDir(bones.leftForeArm, lWrist, modelRootRef, 0.06, -0.95, 0.28 + Math.max(0, armSwing), 1.0);
+        aimBoneTowardCharacterDir(bones.rightArm, rElbow, modelRootRef, -0.16, -0.98, 0.05 - armSwing, 1.0);
+        aimBoneTowardCharacterDir(bones.rightForeArm, rWrist, modelRootRef, -0.06, -0.95, 0.28 + Math.max(0, -armSwing), 1.0);
+      }
+    } else if (armed && (desired === 'walk_armed' || a.ads || a.recoil01 > 0.01)) {
+      const lift = a.ads ? 0.38 : 0;
+      const kick = a.recoil01 * 0.16;
+      const holdBlend = a.ads ? 0.96 : 0.86;
+      aimBoneTowardCharacterDir(bones.rightArm, rElbow, modelRootRef, -0.18, -0.76 + lift * 0.35 + kick, 0.62, holdBlend);
+      aimBoneTowardCharacterDir(bones.rightForeArm, rWrist, modelRootRef, 0.14, -0.1 + lift + kick, 0.98, holdBlend);
+      aimBoneTowardCharacterDir(bones.leftArm, lElbow, modelRootRef, 0.22, -0.66 + lift * 0.3, 0.72, holdBlend);
+      aimBoneTowardCharacterDir(bones.leftForeArm, lWrist, modelRootRef, -0.46, -0.02 + lift, 0.88, holdBlend);
     }
   };
 
@@ -487,13 +535,12 @@ export function buildKskOperatorRig(texPack: ProceduralTexturePack): SoldierRig 
       disposed = true;
       if (mixer) {
         mixer.stopAllAction();
-        if (wrapRef) mixer.uncacheRoot(wrapRef);
+        if (modelRootRef) mixer.uncacheRoot(modelRootRef);
         mixer = null;
-        baseAction = null;
+        actions.clear();
       }
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh && !(obj instanceof THREE.SkinnedMesh)) {
-          // Only dispose locally owned helper meshes (contact shadow)
           if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
           else obj.material?.dispose();
         }

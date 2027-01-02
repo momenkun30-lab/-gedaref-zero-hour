@@ -39,6 +39,7 @@ export interface SoldierAnimState {
   recoil01: number;
   elapsedSec: number;
   firstPersonHideHead?: boolean;
+  sprinting?: boolean;
 }
 
 /** Synthesize authentic arid desert camo fabric + cloth weave bump CanvasTextures (zero external URLs) */

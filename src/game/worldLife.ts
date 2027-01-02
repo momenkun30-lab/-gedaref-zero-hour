@@ -2548,6 +2548,7 @@ export function buildWorldLifeSystem(texPack: ProceduralTexturePack): WorldLifeS
         recoil01: 0,
         elapsedSec: elapsed,
         firstPersonHideHead: false,
+        sprinting: false,
       });
     }
 

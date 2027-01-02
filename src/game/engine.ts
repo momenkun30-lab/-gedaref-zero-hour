@@ -6635,6 +6635,7 @@ export class AlQadarifEngine {
         recoil01: this.recoilKick,
         elapsedSec: this.elapsed,
         firstPersonHideHead: false,
+        sprinting,
       });
     }
 
@@ -8569,6 +8570,7 @@ export class AlQadarifEngine {
         recoil01: 0,
         elapsedSec: this.elapsed + i * 0.7,
         firstPersonHideHead: false,
+        sprinting: speed > 4.6,
       });
     }
 
